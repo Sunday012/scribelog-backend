@@ -1,0 +1,120 @@
+import "reflect-metadata";
+import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Module, Param, Post, Query, Req } from "@nestjs/common";
+import { NestFactory } from "@nestjs/core";
+import type { NestExpressApplication } from "@nestjs/platform-express";
+import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
+import { json, type NextFunction, type Request, type Response } from "express";
+import type { Server } from "node:http";
+import { InvitationError } from "./invitations.js";
+import type { createPostgresRuntime } from "./postgres-runtime.js";
+
+type Runtime = ReturnType<typeof createPostgresRuntime>;
+const runtimeToken = Symbol("Scribe Log invitation runtime");
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+@Controller()
+class InvitationController {
+  constructor(@Inject(runtimeToken) private readonly runtime: Runtime) {}
+
+  @Get("health")
+  health() {
+    return { ok: true };
+  }
+
+  @Get("api/workspaces")
+  async workspaces(@Req() request: Request) {
+    const user = await this.session(request);
+    return { workspaces: await this.runtime.invitations.workspaces(user.id) };
+  }
+
+  @Post("api/workspaces/:workspace/invitations")
+  async issue(@Req() request: Request, @Param("workspace") workspace: string,
+    @Body() data: { email?: unknown; role?: unknown } | undefined) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    const email = typeof data?.email === "string" ? data.email.trim().toLowerCase() : null;
+    const role = data?.role ?? "viewer";
+    if ((data?.email != null && (!email || email.length > 254 || !emailPattern.test(email))) ||
+      (role !== "viewer" && role !== "admin") || (!email && role !== "viewer")) {
+      throw new InvitationError(400, "Choose a valid email and role. Code-only invitations grant Member access.");
+    }
+    return this.runtime.invitations.issue(workspace, user.id, { email, role });
+  }
+
+  @Get("api/workspaces/:workspace/invitations")
+  async history(@Req() request: Request, @Param("workspace") workspace: string, @Query("offset") rawOffset?: string) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    const offset = Number(rawOffset ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100000) {
+      throw new InvitationError(400, "Invalid invitation page.");
+    }
+    return this.runtime.invitations.history(workspace, user.id, offset);
+  }
+
+  @Delete("api/workspaces/:workspace/invitations/:id")
+  @HttpCode(204)
+  async revoke(@Req() request: Request, @Param("workspace") workspace: string, @Param("id") id: string) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    this.checkId(id);
+    await this.runtime.invitations.revoke(workspace, user.id, id);
+  }
+
+  @Post("api/invitations/redeem")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  async redeem(@Req() request: Request, @Body("code") rawCode: unknown) {
+    const user = await this.session(request);
+    const email = user.emailVerified && !user.email.endsWith("@phone.scribelog.invalid") ? user.email.toLowerCase() : null;
+    if (!email && !(user.phoneNumber && user.phoneNumberVerified)) {
+      throw new InvitationError(403, "Verify your email address or phone number first.");
+    }
+    const code = typeof rawCode === "string" ? rawCode.trim().toLowerCase() : "";
+    if (!/^[a-f0-9]{64}$/.test(code)) throw new InvitationError(400, "Enter the complete invitation code.");
+    return this.runtime.invitations.redeem(code, { id: user.id, email });
+  }
+
+  private async session(request: Request) {
+    const session = await this.runtime.auth.api.getSession({ headers: fromNodeHeaders(request.headers) });
+    if (!session?.user) throw new InvitationError(401, "Sign in to continue.");
+    return session.user;
+  }
+
+  private checkId(value: string) {
+    if (!uuid.test(value)) throw new InvitationError(404, "Workspace or invitation not found.");
+  }
+}
+
+export async function createApp(runtime: Runtime) {
+  @Module({ controllers: [InvitationController], providers: [{ provide: runtimeToken, useValue: runtime }] })
+  class AppModule {}
+
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bodyParser: false,
+    logger: ["error", "warn"],
+  });
+  const authHandler = toNodeHandler(runtime.auth);
+  app.use((request: Request, response: Response, next: NextFunction) => {
+    response.setHeader("Cache-Control", "no-store");
+    if (!request.path.startsWith("/api/")) return next();
+    if (request.path.startsWith("/api/auth/")) {
+      const peer = request.socket.remoteAddress;
+      const forwarded = peer === runtime.trustedProxyIp && typeof request.headers["x-forwarded-for"] === "string"
+        ? request.headers["x-forwarded-for"].split(",").at(-1)?.trim() : undefined;
+      request.headers["x-scribelog-client-ip"] = forwarded || peer || "";
+      void authHandler(request, response).catch(next);
+      return;
+    }
+    if (request.method !== "GET" && request.headers.origin !== runtime.origin) {
+      response.status(403).json({ error: "Origin not allowed." });
+      return;
+    }
+    next();
+  });
+  app.use(json({ limit: "4kb" }));
+  const server: Server = app.getHttpServer();
+  server.requestTimeout = 15000;
+  return app;
+}

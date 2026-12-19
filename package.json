@@ -1,0 +1,33 @@
+{
+  "name": "scribelog-backend",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "issue-code": "node --env-file-if-exists=.env issue-code.mjs",
+    "test": "node --test",
+    "start:postgres": "node --env-file-if-exists=.env dist/main.js",
+    "migrate:postgres": "node --env-file-if-exists=.env dist/migrate-postgres.js",
+    "build": "tsc",
+    "pretest": "npm run build"
+  },
+  "dependencies": {
+    "@nestjs/common": "^12.7.3",
+    "@nestjs/core": "^12.7.3",
+    "@nestjs/platform-express": "^12.7.3",
+    "better-auth": "^1.7.31",
+    "express": "^5.3.0",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.1.2"
+  }
+}

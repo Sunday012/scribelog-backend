@@ -1,0 +1,20 @@
+import pg from "pg";
+import { createAuth } from "./auth.js";
+import { createDelivery } from "./delivery.js";
+import { createInvitations } from "./invitations.js";
+
+export function createPostgresRuntime(env: NodeJS.ProcessEnv) {
+  const { DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL } = env;
+  if (!DATABASE_URL || !BETTER_AUTH_URL || !BETTER_AUTH_SECRET || BETTER_AUTH_SECRET.length < 32) {
+    throw new Error("Set DATABASE_URL, BETTER_AUTH_URL and a Better Auth secret of at least 32 characters.");
+  }
+  const baseURL = new URL(BETTER_AUTH_URL);
+  const origin = baseURL.origin;
+  if (baseURL.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(baseURL.hostname)) {
+    throw new Error("Set an HTTPS Better Auth URL for a deployed backend.");
+  }
+  const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 5, connectionTimeoutMillis: 5000, statement_timeout: 10000 });
+  pool.on("error", (error) => console.error("Scribe Log database connection was interrupted", error.name));
+  const auth = createAuth({ pool, origin, secret: BETTER_AUTH_SECRET, ...createDelivery(env) });
+  return { pool, auth, invitations: createInvitations(pool), origin, trustedProxyIp: env.SCRIBELOG_TRUSTED_PROXY_IP };
+}

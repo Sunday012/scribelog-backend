@@ -1,0 +1,113 @@
+import { createServer } from "node:net";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import test from "node:test";
+import pg from "pg";
+import { createAuth } from "./dist/auth.js";
+import { createInvitations } from "./dist/invitations.js";
+import { migratePostgres } from "./dist/migrate-postgres.js";
+import { createApp } from "./dist/app.js";
+
+test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace invitations", {
+  skip: !process.env.TEST_DATABASE_URL && "Set TEST_DATABASE_URL to an empty test database.",
+  timeout: 60000,
+}, async (t) => {
+  const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+  t.after(() => pool.end());
+  const reservation = createServer();
+  reservation.listen(0, "127.0.0.1");
+  await once(reservation, "listening");
+  const port = reservation.address().port;
+  await new Promise((resolve, reject) => reservation.close((error) => error ? reject(error) : resolve()));
+  const origin = `http://127.0.0.1:${port}`;
+  const emailLinks = new Map();
+  const smsCodes = new Map();
+  const auth = createAuth({
+    pool, origin, secret: randomBytes(32).toString("hex"),
+    sendEmail: async (address, _subject, url) => emailLinks.set(address, url),
+    sendSms: async (phone, code) => smsCodes.set(phone, code),
+  });
+  await migratePostgres(pool, auth);
+  const app = await createApp({ pool, auth, invitations: createInvitations(pool), origin });
+  await app.listen(port, "127.0.0.1");
+  t.after(() => app.close());
+
+  async function request(path, { method = "GET", data, cookie } = {}) {
+    const response = await fetch(new URL(path, origin), {
+      method, redirect: "manual",
+      headers: { Origin: origin, ...(cookie ? { Cookie: cookie } : {}), ...(data ? { "Content-Type": "application/json" } : {}) },
+      body: data ? JSON.stringify(data) : undefined,
+    });
+    return { status: response.status, body: await response.json().catch(() => null), cookie: response.headers.getSetCookie().map((entry) => entry.split(";")[0]).join("; ") };
+  }
+
+  async function register(email) {
+    const password = "test-password-for-integration";
+    const signup = await request("/api/auth/sign-up/email", { method: "POST", data: { email, name: email.split("@")[0], password } });
+    assert.equal(signup.status, 200, JSON.stringify(signup.body));
+    assert.ok(emailLinks.has(email));
+    await request(emailLinks.get(email));
+    const signIn = await request("/api/auth/sign-in/email", { method: "POST", data: { email, password } });
+    assert.equal(signIn.status, 200, JSON.stringify(signIn.body));
+    return { id: signIn.body.user.id, cookie: signIn.cookie };
+  }
+
+  async function registerPhone(phone) {
+    const send = await request("/api/auth/phone-number/send-otp", { method: "POST", data: { phoneNumber: phone } });
+    assert.equal(send.status, 200, JSON.stringify(send.body));
+    const verify = await request("/api/auth/phone-number/verify", { method: "POST", data: { phoneNumber: phone, code: smsCodes.get(phone) } });
+    assert.equal(verify.status, 200, JSON.stringify(verify.body));
+    assert.ok(verify.cookie);
+    return { id: verify.body.user.id, cookie: verify.cookie };
+  }
+
+  const owner = await register("owner@example.test");
+  const other = await register("other@example.test");
+  const phoneOnly = await registerPhone("+2348000000001");
+  const { rows: [root] } = await pool.query("insert into app_workspace (name,tier) values ('Grace Church','Headquarters') returning id");
+  const { rows: [area] } = await pool.query("insert into app_workspace (name,tier,parent_id) values ('North Area','Area',$1) returning id", [root.id]);
+  await pool.query("insert into app_workspace_member (workspace_id,user_id,role) values ($1,$3,'owner'),($2,$3,'owner')", [root.id, area.id, owner.id]);
+  const route = `/api/workspaces/${area.id}/invitations`;
+  const issue = (data) => request(route, { method: "POST", data, cookie: owner.cookie });
+  const redeem = (code, cookie) => request("/api/invitations/redeem", { method: "POST", data: { code }, cookie });
+  const history = () => request(route, { cookie: owner.cookie });
+
+  assert.equal((await request(route)).status, 401);
+  assert.equal((await request(route, { cookie: other.cookie })).status, 403);
+  assert.equal((await issue({ role: "admin" })).status, 400);
+  const code = await issue({ role: "viewer" });
+  assert.equal(code.status, 201, JSON.stringify(code.body));
+  assert.equal(code.body.workspace.tier, "Area");
+  assert.equal(code.body.workspace.name, "North Area");
+  assert.match(code.body.code, /^[a-f0-9]{64}$/);
+  const before = await history();
+  assert.equal(before.body.invitations[0].status, "Active");
+  assert.equal(JSON.stringify(before.body).includes(code.body.code), false);
+
+  const first = await redeem(code.body.code, phoneOnly.cookie);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.workspaceId, area.id);
+  assert.equal((await redeem(code.body.code, other.cookie)).status, 409);
+  assert.deepEqual((await request("/api/workspaces", { cookie: phoneOnly.cookie })).body.workspaces.map(({ id, role }) => [id, role]), [[area.id, "viewer"]]);
+
+  const renewed = await issue({ email: "other@example.test", role: "admin" });
+  assert.equal(renewed.status, 201);
+  assert.equal((await redeem(renewed.body.code, phoneOnly.cookie)).status, 409);
+  const replacement = await issue({ email: "other@example.test", role: "viewer" });
+  assert.equal(replacement.status, 201);
+  assert.equal((await redeem(renewed.body.code, other.cookie)).status, 409);
+  assert.equal((await request(`${route}/${replacement.body.id}`, { method: "DELETE", cookie: owner.cookie })).status, 204);
+  assert.equal((await redeem(replacement.body.code, other.cookie)).status, 409);
+
+  const expired = await issue({});
+  await pool.query("update app_workspace_invitation set expires_at = now() - interval '1 second' where id = $1", [expired.body.id]);
+  assert.equal((await redeem(expired.body.code, other.cookie)).status, 409);
+  const rival = await register("rival@example.test");
+  const racing = await issue({});
+  const results = await Promise.all([redeem(racing.body.code, other.cookie), redeem(racing.body.code, rival.cookie)]);
+  assert.deepEqual(results.map(({ status }) => status).sort(), [200, 409]);
+
+  const statuses = (await history()).body.invitations.map(({ status }) => status);
+  assert.ok(statuses.includes("Used") && statuses.includes("Revoked") && statuses.includes("Expired"));
+});
