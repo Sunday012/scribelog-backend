@@ -22,6 +22,21 @@ class InvitationController {
     return { ok: true };
   }
 
+  @Get("api/activation/sandbox")
+  async sandboxConfig(@Req() request: Request) { return this.runtime.activation.config(await this.session(request)); }
+
+  @Post("api/activation/sandbox/start")
+  @HttpCode(200)
+  async startSandbox(@Req() request: Request, @Body("churchName") name: unknown) {
+    return this.runtime.activation.start(await this.session(request), name);
+  }
+
+  @Post("api/activation/sandbox/finish")
+  @HttpCode(200)
+  async finishSandbox(@Req() request: Request) {
+    return this.runtime.activation.finish(await this.session(request));
+  }
+
   @Get("api/workspaces")
   async workspaces(@Req() request: Request) {
     const user = await this.session(request);

@@ -28,3 +28,16 @@ create table if not exists app_workspace_invitation (
 
 create index if not exists app_invitation_history
   on app_workspace_invitation (workspace_id, created_at desc, id desc);
+
+-- Only controlled sandbox deployments enable provisioning from these simulated checkouts.
+create table if not exists app_sandbox_activation (
+  id uuid primary key default gen_random_uuid(),
+  user_id text not null unique references "user"(id) on delete cascade,
+  email text not null,
+  church_name text not null,
+  product text not null,
+  amount numeric(11,2) not null check (amount > 0),
+  checkout_id text unique,
+  checkout_url text,
+  workspace_id uuid unique references app_workspace(id) on delete restrict
+);

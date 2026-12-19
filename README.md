@@ -27,3 +27,30 @@ The authenticated API has `GET /api/workspaces`, `POST /api/workspaces/:workspac
 Set `TEST_DATABASE_URL` to an empty disposable PostgreSQL database and run `npm test` to test real database transactions and Better Auth sessions. The test captures verification emails and SMS codes locally. It does not contact delivery providers.
 
 The deployed frontend still uses Supabase APIs. Connecting it requires wiring sign-in and workspace screens to this service, migrating existing memberships where needed, and handling activation and uploads before a production cutover.
+
+## Bachs sandbox activation
+
+This is a test-only one-time payment path, disabled by default. No price or
+production credentials are configured. Use a dedicated sandbox deployment and
+Prisma database. Do not enable it on a real workspace database.
+
+1. Use the [Bachs sandbox](https://docs.bachs.io/integrate/sandbox) to create a
+   fixed-price **one-time NGN product** and a sandbox key limited to payments
+   read/write. Set `BACHS_SANDBOX_API_KEY`, `BACHS_SANDBOX_PRODUCT_ID`,
+   `BACHS_SANDBOX_TEST_AMOUNT` (decimal NGN, matching the product exactly), and
+   `BACHS_SANDBOX_TEST_EMAIL` as backend configuration. Keep pricing there
+   until a real price is approved.
+2. Run the Postgres migration. Set
+   `SCRIBELOG_ENABLE_SANDBOX_ACTIVATION=true` on the sandbox backend only.
+   Configure its trusted browser origin as normal for Better Auth. For email
+   verification, set a sending-only Resend key in `RESEND_API_KEY` and a
+   sender on its verified domain in `SCRIBELOG_EMAIL_FROM`.
+3. Use the verified tester account in the connected workspace portal to enter
+   a church name and open Bachs. Only use sandbox payment details. On return,
+   select **Verify sandbox payment**. The server checks the checkout and
+   associated payment directly with Bachs and provisions the Prisma workspace
+   once. Refreshing or retrying the return does not create a second workspace.
+
+The browser redirect is not payment proof. This test path does not perform
+background fulfillment if the tester never returns, and does not migrate the
+Supabase dashboard's modules or enable a production checkout.
