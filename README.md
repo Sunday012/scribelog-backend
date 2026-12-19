@@ -5,7 +5,7 @@ This Node service verifies payment activation codes and provisions church worksp
 ## Local setup
 
 1. Apply the SQL migrations from the [frontend repository's Supabase migrations](https://github.com/Sunday012/scribelog/tree/main/supabase/migrations) in order. Then apply this backend's `supabase/migrations/202612150002_paid_onboarding.sql` to that same Supabase project.
-2. Copy `.env.example` to `.env` and configure the Supabase URL, server-only service role key, and the frontend origin. Run `npm start` with Node 22 or later.
+2. Copy `.env.example` to `.env` and configure the Supabase URL, server-only service role key, and the frontend origin. Run `npm run start:supabase` with Node 22 or later.
 3. Configure `VITE_SCRIBELOG_API_URL` in the frontend alongside its existing Supabase URL and public key. In Supabase Auth, enable email confirmation and allow the frontend's `/login` confirmation redirect.
 4. Once payment has been confirmed, run `npm run issue-code -- purchaser@example.org 14`. Share the printed code with that purchaser. The second argument is the expiry in days. Codes are stored as hashes and the backend does not collect payment.
 
@@ -17,7 +17,7 @@ Run `npm test` to check the activation request handlers without cloud credential
 
 The TypeScript invitation service runs separately from the existing Supabase activation service. It connects to Prisma Postgres through the PostgreSQL driver and stores Better Auth accounts and sessions in the same database.
 
-- Install dependencies with `npm ci` and compile with `npm run build`. Configure the server's `DATABASE_URL` with the Prisma Postgres connection string and its required TLS settings. Run `npm run migrate:postgres` using the direct connection string. Then use the pooled connection string for `npm run start:postgres`.
+- Install dependencies with `npm ci` and compile with `npm run build`. Configure the server's `DATABASE_URL` with the Prisma Postgres connection string and its required TLS settings. Run `npm run migrate:postgres` using the direct connection string. Then use the pooled connection string for `npm start`.
 - Set `BETTER_AUTH_URL` to the public HTTPS origin serving both the auth routes and invitation API, and set `BETTER_AUTH_SECRET` to a random server-only secret. If using a reverse proxy, set `SCRIBELOG_TRUSTED_PROXY_IP` only for a proxy that appends the true client IP.
 - Configure Resend for account email verification and Twilio for phone verification with the variables in `.env.example`. The invitation operation returns a code for private sharing. It does not send the invitation email itself.
 - Provision the first owner and their workspace through an authorised database setup using `app_workspace` and `app_workspace_member`. Membership uses the Better Auth user ID. Give each unit its own workspace row with its tier and parent.

@@ -6,13 +6,14 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "node --env-file-if-exists=.env server.mjs",
+    "start": "node --env-file-if-exists=.env dist/main.js",
     "issue-code": "node --env-file-if-exists=.env issue-code.mjs",
     "test": "node --test",
     "start:postgres": "node --env-file-if-exists=.env dist/main.js",
     "migrate:postgres": "node --env-file-if-exists=.env dist/migrate-postgres.js",
     "build": "tsc",
-    "pretest": "npm run build"
+    "pretest": "npm run build",
+    "start:supabase": "node --env-file-if-exists=.env server.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^12.7.3",
