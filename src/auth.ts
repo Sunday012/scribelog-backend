@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { betterAuth } from "better-auth";
 import type { Pool } from "pg";
 import { phoneNumber } from "better-auth/plugins";
+import { verificationEmail } from "./verification-email.js";
 
 type AuthOptions = {
   pool: Pool;
   origin: string;
   secret: string;
-  sendEmail: (address: string, subject: string, url: string) => Promise<unknown>;
+  sendEmail: (address: string, subject: string, url: string, content?: { html: string; text: string }) => Promise<unknown>;
   sendSms: (phone: string, code: string) => Promise<unknown>;
 };
 
@@ -27,7 +28,9 @@ export function createAuth({ pool, origin, secret, sendEmail, sendSms }: AuthOpt
     emailVerification: {
       sendOnSignUp: true,
       autoSignInAfterVerification: true,
-      sendVerificationEmail: async ({ user, url }) => { await sendEmail(user.email, "Verify your Scribe Log email", url); },
+      sendVerificationEmail: async ({ user, url }) => {
+        await sendEmail(user.email, "Verify your Scribe Log email", url, verificationEmail(url));
+      },
     },
     rateLimit: { enabled: true, storage: "database", customRules: { "/phone-number/send-otp": { window: 60, max: 5 } } },
     plugins: [phoneNumber({

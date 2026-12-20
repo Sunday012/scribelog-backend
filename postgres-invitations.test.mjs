@@ -28,7 +28,7 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   const smsCodes = new Map();
   const auth = createAuth({
     pool, origin, secret: randomBytes(32).toString("hex"),
-    sendEmail: async (address, _subject, url) => emailLinks.set(address, url),
+    sendEmail: async (address, subject, url, content) => emailLinks.set(address, { subject, url, content }),
     sendSms: async (phone, code) => smsCodes.set(phone, code),
   });
   await migratePostgres(pool, auth);
@@ -51,8 +51,13 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
     const password = "test-password-for-integration";
     const signup = await request("/api/auth/sign-up/email", { method: "POST", clientIp, data: { email, name: email.split("@")[0], password } });
     assert.equal(signup.status, 200, JSON.stringify(signup.body));
-    assert.ok(emailLinks.has(email));
-    await request(emailLinks.get(email), { clientIp });
+    const message = emailLinks.get(email);
+    assert.equal(message?.subject, "Verify your Scribe Log email");
+    assert.ok(message.content.text.includes(message.url));
+    const buttonUrl = message.content.html.match(/<a href="([^"]+)"[\s\S]*?>Verify email<\/a>/)?.[1];
+    assert.equal(buttonUrl?.replaceAll("&amp;", "&"), message.url);
+    assert.equal(message.content.html.includes(message.url), false);
+    await request(buttonUrl.replaceAll("&amp;", "&"), { clientIp });
     const signIn = await request("/api/auth/sign-in/email", { method: "POST", clientIp, data: { email, password } });
     assert.equal(signIn.status, 200, JSON.stringify(signIn.body));
     return { id: signIn.body.user.id, cookie: signIn.cookie };

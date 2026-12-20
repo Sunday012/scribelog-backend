@@ -1,11 +1,11 @@
 export function createDelivery(env: NodeJS.ProcessEnv) {
   return {
-    async sendEmail(to: string, subject: string, url: string) {
+    async sendEmail(to: string, subject: string, url: string, content?: { html: string; text: string }) {
       if (!env.RESEND_API_KEY || !env.SCRIBELOG_EMAIL_FROM) throw new Error("Email delivery is not configured.");
       const result = await fetch("https://api.resend.com/emails", {
         method: "POST",
         headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ to: [to], from: env.SCRIBELOG_EMAIL_FROM, subject, text: url }),
+        body: JSON.stringify({ to: [to], from: env.SCRIBELOG_EMAIL_FROM, subject, ...(content ?? { text: url }) }),
         signal: AbortSignal.timeout(10000),
       });
       if (!result.ok) throw new Error("Email delivery failed.");
