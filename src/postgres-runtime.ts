@@ -17,5 +17,5 @@ export function createPostgresRuntime(env: NodeJS.ProcessEnv) {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 5, connectionTimeoutMillis: 5000, statement_timeout: 10000 });
   pool.on("error", (error) => console.error("Scribe Log database connection was interrupted", error.name));
   const auth = createAuth({ pool, origin, secret: BETTER_AUTH_SECRET, ...createDelivery(env) });
-  return { pool, auth, invitations: createInvitations(pool), activation: createSandboxActivation(pool, sandboxConfig(env, origin)), origin, trustedProxyIp: env.SCRIBELOG_TRUSTED_PROXY_IP };
+  return { pool, auth, invitations: createInvitations(pool), activation: createSandboxActivation(pool, sandboxConfig(env, origin), fetch, BETTER_AUTH_SECRET), origin, trustedProxyIp: env.SCRIBELOG_TRUSTED_PROXY_IP };
 }

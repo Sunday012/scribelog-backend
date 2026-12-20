@@ -29,7 +29,8 @@ test("checkout must match stored ID, reference, amount, currency and paid state"
   }
 });
 
-function fixture() {
+function fixture(onboarding = false) {
+  const table = onboarding ? "app_sandbox_onboarding" : "app_sandbox_activation";
   const calls = [];
   let order = null;
   let workspaces = 0;
@@ -39,28 +40,34 @@ function fixture() {
   const rows = (item) => ({ rows: item ? [{ ...item }] : [] });
   const pool = {
     async query(sql, values) {
-      if (sql.startsWith("insert into app_sandbox_activation")) order ??= {
-        id: "order-fixture", user_id: values[0], email: values[1], church_name: values[2], product: values[3],
-        amount: values[4], checkout_id: null, checkout_url: null, workspace_id: null,
+      if (sql.startsWith("insert into " + table)) order ??= {
+        id: "order-fixture", user_id: values[0], email: values[1], church_name: onboarding ? null : values[2], product: values[onboarding ? 2 : 3],
+        amount: values[onboarding ? 3 : 4], checkout_id: null, checkout_url: null, workspace_id: null, code_expires_at: null,
       };
       else if (sql.startsWith("select *")) return rows(order?.user_id === values[0] && order);
-      else if (sql.startsWith("update app_sandbox_activation")) {
+      else if (onboarding && sql.includes("set code_expires_at=coalesce")) {
+        if (order?.id === values[0] && order?.checkout_id === values[1]) {
+          order.code_expires_at ??= new Date(Date.now() + 60_000);
+          return rows(order);
+        }
+        return rows(null);
+      } else if (sql.startsWith("update " + table)) {
         if (order && !order.checkout_id) Object.assign(order, { checkout_id: values[0], checkout_url: values[1] });
-      } else if (sql.startsWith("delete from app_sandbox_activation")) order = null;
+      } else if (sql.startsWith("delete from " + table)) order = null;
       else throw Error(sql);
       return rows(null);
     },
     async connect() {
       return { release() {}, async query(sql, values) {
         if (["begin", "commit", "rollback"].includes(sql)) return rows(null);
-        if (sql.startsWith("select *")) return rows(order);
+        if (sql.startsWith("select *")) return rows(!onboarding || (order?.user_id === values[0] && order?.email === values[1]) ? order : null);
         if (sql.startsWith("insert into app_workspace ")) {
           assert.deepEqual(values, ["Grace Chapel"]);
           workspaces++;
           return rows({ id: "workspace-fixture" });
         }
         if (sql.startsWith("insert into app_workspace_member")) assert.deepEqual(values, ["workspace-fixture", buyer.id]);
-        else if (sql.startsWith("update app_sandbox_activation")) order.workspace_id = values[0];
+        else if (sql.startsWith("update " + table)) { order.workspace_id = values[0]; if (onboarding) order.responsibilities = values[1]; }
         else throw Error(sql);
         return rows(null);
       } };
@@ -76,15 +83,15 @@ function fixture() {
       assert.equal(body.reference, "order-fixture");
       assert.equal(body.customer.email, buyer.email);
       assert.deepEqual(body.product_cart, [{ product_id: "prod_fixture" }]);
-      assert.equal(body.success_url, origin + "/workspace-invitations");
+      assert.equal(body.success_url, origin + (onboarding ? "/login?sandbox_return=1" : "/workspace-invitations"));
       assert.equal(body.billing_currency, "NGN");
       return Response.json({ checkout_id: "chk_fixture", checkout_url: responseCheckoutUrl, reference: body.reference });
     }
     return Response.json(url.includes("/payments/") ? actualPayment : verification);
   };
-  return { service: createSandboxActivation(pool, config, request), calls, count: () => workspaces,
+  return { service: createSandboxActivation(pool, config, request, "fixture-staging-secret-that-never-ships"), calls, count: () => workspaces,
     checkout(patch) { verification = { ...checkout, ...patch }; }, payment(patch) { actualPayment = { ...payment, ...patch }; },
-    url(value) { responseCheckoutUrl = value; } };
+    url(value) { responseCheckoutUrl = value; }, expireCode() { order.code_expires_at = new Date(0); }, responsibilities: () => order?.responsibilities };
 }
 
 test("verified allowlisted user only; no requests for anybody else", async () => {
@@ -126,5 +133,42 @@ test("reject foreign checkout redirects; an expired checkout can be restarted", 
   f.checkout({ status: "expired" });
   await assert.rejects(f.service.finish(buyer), says(/expired or was cancelled/i));
   assert((await f.service.start(buyer, "Grace Chapel")).checkoutUrl);
+  assert.equal(f.count(), 0);
+});
+
+
+test("paid onboarding gives an account-bound code, not a workspace, until redeemed", async () => {
+  const f = fixture(true);
+  await assert.rejects(f.service.onboardingCode(buyer), says(/start/i));
+  await assert.rejects(f.service.startOnboarding({...buyer,emailVerified:false}), says(/verify/i));
+  assert.equal((await f.service.startOnboarding(buyer)).checkoutUrl, "https://sandbox-checkout.bachs.io/c/fixture");
+  f.checkout({payment_status:"processing"});
+  await assert.rejects(f.service.onboardingCode(buyer), says(/confirmed/i));
+  f.checkout({}); f.payment({amount_paid:"99.00"});
+  await assert.rejects(f.service.onboardingCode(buyer), says(/confirmed/i));
+  f.payment({});
+  const {code} = await f.service.onboardingCode(buyer);
+  assert.match(code, /^[a-f0-9]{32}$/);
+  assert.equal((await f.service.onboardingCode(buyer)).code, code);
+  assert.equal(f.count(), 0);
+  await assert.rejects(f.service.verifyOnboardingCode({...buyer,id:"another-account"},code), says(/invalid/i));
+  await assert.rejects(f.service.redeemOnboardingCode({...buyer,id:"another-account"},code,"Grace Chapel"), says(/invalid/i));
+  await assert.rejects(f.service.verifyOnboardingCode(buyer,"0".repeat(32)), says(/invalid/i));
+  assert.deepEqual(await f.service.verifyOnboardingCode(buyer,code.toUpperCase()), {valid:true});
+  await assert.rejects(f.service.redeemOnboardingCode(buyer,code,"Grace Chapel",["not a role"]), says(/responsibilities/i));
+  assert.deepEqual(await f.service.redeemOnboardingCode(buyer,code,"Grace Chapel",["Administration","Finance"]), {workspaceId:"workspace-fixture"});
+  assert.deepEqual(await f.service.redeemOnboardingCode(buyer,code,"Do not create twice"), {workspaceId:"workspace-fixture"});
+  assert.deepEqual(f.responsibilities(), ["Administration","Finance"]);
+  assert.deepEqual(await f.service.onboardingCode(buyer), {workspaceId:"workspace-fixture"});
+  assert.equal(f.count(), 1);
+});
+
+test("expired onboarding code cannot be verified or redeemed", async () => {
+  const f = fixture(true);
+  await f.service.startOnboarding(buyer);
+  const {code} = await f.service.onboardingCode(buyer);
+  f.expireCode();
+  await assert.rejects(f.service.verifyOnboardingCode(buyer,code), says(/expired/i));
+  await assert.rejects(f.service.redeemOnboardingCode(buyer,code,"Grace Chapel"), says(/expired/i));
   assert.equal(f.count(), 0);
 });

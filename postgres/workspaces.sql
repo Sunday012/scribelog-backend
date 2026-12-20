@@ -41,3 +41,17 @@ create table if not exists app_sandbox_activation (
   checkout_url text,
   workspace_id uuid unique references app_workspace(id) on delete restrict
 );
+
+-- New code-based onboarding is isolated from direct-provisioning sandbox orders.
+create table if not exists app_sandbox_onboarding (
+  id uuid primary key default gen_random_uuid(),
+  user_id text not null unique references "user"(id) on delete cascade,
+  email text not null,
+  product text not null,
+  amount numeric(11,2) not null check (amount > 0),
+  checkout_id text unique,
+  checkout_url text,
+  code_expires_at timestamptz,
+  responsibilities text[] not null default '{}',
+  workspace_id uuid unique references app_workspace(id) on delete restrict
+);

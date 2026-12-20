@@ -37,6 +37,30 @@ class InvitationController {
     return this.runtime.activation.finish(await this.session(request));
   }
 
+  @Post("api/activation/sandbox/onboarding/start")
+  @HttpCode(200)
+  async startOnboarding(@Req() request: Request) {
+    return this.runtime.activation.startOnboarding(await this.session(request));
+  }
+
+  @Post("api/activation/sandbox/onboarding/code")
+  @HttpCode(200)
+  async onboardingCode(@Req() request: Request) {
+    return this.runtime.activation.onboardingCode(await this.session(request));
+  }
+
+  @Post("api/activation/sandbox/onboarding/verify")
+  @HttpCode(200)
+  async verifyOnboardingCode(@Req() request: Request, @Body("code") code: unknown) {
+    return this.runtime.activation.verifyOnboardingCode(await this.session(request), code);
+  }
+
+  @Post("api/activation/sandbox/onboarding/redeem")
+  @HttpCode(200)
+  async redeemOnboardingCode(@Req() request: Request, @Body("code") code: unknown, @Body("churchName") churchName: unknown, @Body("responsibilities") responsibilities: unknown) {
+    return this.runtime.activation.redeemOnboardingCode(await this.session(request), code, churchName, responsibilities);
+  }
+
   @Get("api/workspaces")
   async workspaces(@Req() request: Request) {
     const user = await this.session(request);
