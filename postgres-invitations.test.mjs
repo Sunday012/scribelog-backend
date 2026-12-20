@@ -1,6 +1,6 @@
 import { createServer } from "node:net";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
 import pg from "pg";
@@ -80,12 +80,12 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   assert.equal(code.status, 201, JSON.stringify(code.body));
   assert.equal(code.body.workspace.tier, "Area");
   assert.equal(code.body.workspace.name, "North Area");
-  assert.match(code.body.code, /^[a-f0-9]{64}$/);
+  assert.match(code.body.code, /^SL(?:-[2-9A-HJ-NP-Z]{6}){4}$/);
   const before = await history();
   assert.equal(before.body.invitations[0].status, "Active");
   assert.equal(JSON.stringify(before.body).includes(code.body.code), false);
 
-  const first = await redeem(code.body.code, phoneOnly.cookie);
+  const first = await redeem(code.body.code.toLowerCase().replaceAll("-", " "), phoneOnly.cookie);
   assert.equal(first.status, 200, JSON.stringify(first.body));
   assert.equal(first.body.workspaceId, area.id);
   assert.equal((await redeem(code.body.code, other.cookie)).status, 409);
@@ -107,6 +107,15 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   const racing = await issue({});
   const results = await Promise.all([redeem(racing.body.code, other.cookie), redeem(racing.body.code, rival.cookie)]);
   assert.deepEqual(results.map(({ status }) => status).sort(), [200, 409]);
+
+  const legacyCode = randomBytes(32).toString("hex");
+  await pool.query(
+    "insert into app_workspace_invitation (workspace_id, invited_by, role, token_hash) values ($1, $2, 'viewer', $3)",
+    [root.id, owner.id, createHash("sha256").update(legacyCode).digest()],
+  );
+  const legacyJoin = await redeem(legacyCode.toUpperCase(), other.cookie);
+  assert.equal(legacyJoin.status, 200);
+  assert.equal(legacyJoin.body.workspaceId, root.id);
 
   const statuses = (await history()).body.invitations.map(({ status }) => status);
   assert.ok(statuses.includes("Used") && statuses.includes("Revoked") && statuses.includes("Expired"));

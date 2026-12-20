@@ -6,6 +6,7 @@ import { fromNodeHeaders, toNodeHandler } from "better-auth/node";
 import { json, type NextFunction, type Request, type Response } from "express";
 import type { Server } from "node:http";
 import { InvitationError } from "./invitations.js";
+import { normalizeInvitationCode } from "./invitation-code.js";
 import type { createPostgresRuntime } from "./postgres-runtime.js";
 
 type Runtime = ReturnType<typeof createPostgresRuntime>;
@@ -125,8 +126,8 @@ class InvitationController {
     if (!email && !(user.phoneNumber && user.phoneNumberVerified)) {
       throw new InvitationError(403, "Verify your email address or phone number first.");
     }
-    const code = typeof rawCode === "string" ? rawCode.trim().toLowerCase() : "";
-    if (!/^[a-f0-9]{64}$/.test(code)) throw new InvitationError(400, "Enter the complete invitation code.");
+    const code = normalizeInvitationCode(rawCode);
+    if (!code) throw new InvitationError(400, "Enter the complete invitation code.");
     return this.runtime.invitations.redeem(code, { id: user.id, email });
   }
 

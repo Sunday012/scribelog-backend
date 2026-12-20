@@ -1,7 +1,8 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 
 import { HttpException } from "@nestjs/common";
 import type { Pool, PoolClient } from "pg";
+import { generateInvitationCode, normalizeInvitationCode } from "./invitation-code.js";
 
 export class InvitationError extends HttpException {
   constructor(status: number, message: string) {
@@ -63,10 +64,10 @@ export function createInvitations(pool: Pool) {
             [workspace, email],
           );
         }
-        const code = randomBytes(32).toString("hex");
+        const code = generateInvitationCode();
         const { rows: [invitation] } = await db.query(
           `insert into app_workspace_invitation (workspace_id, invited_by, email, role, token_hash)
-           values ($1, $2, $3, $4, $5) returning id, expires_at`, [workspace, user, email, role, digest(code)],
+           values ($1, $2, $3, $4, $5) returning id, expires_at`, [workspace, user, email, role, digest(normalizeInvitationCode(code)!)],
         );
         return { ...invitation, code, workspace: unit };
       });
