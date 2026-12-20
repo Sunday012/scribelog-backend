@@ -13,19 +13,23 @@ type Membership = { name: string; role: "owner" | "admin" | "viewer" };
 const columns = 'id, workflow, title, status, to_char(record_date, \'YYYY-MM-DD\') as date, detail, created_at as "createdAt"';
 
 export function parsePeopleRecord(input: unknown): Input {
+  return parseWorkspaceRecord(input, workflows, true);
+}
+
+export function parseWorkspaceRecord<WorkflowName extends string>(input: unknown, allowedWorkflows: readonly WorkflowName[], membership = false) {
   const invalid = (message: string): never => { throw new InvitationError(400, message); };
-  if (!input || typeof input !== "object" || Array.isArray(input)) return invalid("Enter a valid membership record.");
+  if (!input || typeof input !== "object" || Array.isArray(input)) return invalid(membership ? "Enter a valid membership record." : "Enter a valid workspace record.");
   const data = input as Record<string, unknown>;
-  if (Object.keys(data).some((key) => !fields.has(key))) return invalid("Unexpected membership record fields.");
+  if (Object.keys(data).some((key) => !fields.has(key))) return invalid(membership ? "Unexpected membership record fields." : "Unexpected record fields.");
   const { workflow, title, status, date, detail = "" } = data;
-  if (!workflows.includes(workflow as Workflow)) return invalid("Choose a membership workflow.");
+  if (!allowedWorkflows.includes(workflow as WorkflowName)) return invalid(membership ? "Choose a membership workflow." : "Choose a valid workflow.");
   if (!statuses.includes(status as Status)) return invalid("Choose a valid record status.");
   if (typeof title !== "string" || !title.trim() || title.length > 140 || /[\u0000-\u001f\u007f]/u.test(title)) return invalid("Enter a name or title up to 140 characters.");
   if (typeof detail !== "string" || detail.length > 700 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(detail)) return invalid("Enter details up to 700 characters.");
   if (typeof date !== "string" || !/^[1-9]\d{3}-\d{2}-\d{2}$/.test(date)) return invalid("Enter a valid date.");
   const parsed = new Date(date + "T00:00:00Z");
   if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) return invalid("Enter a valid date.");
-  return { workflow: workflow as Workflow, status: status as Status, title: title.trim(), date, detail: detail.trim() };
+  return { workflow: workflow as WorkflowName, status: status as Status, title: title.trim(), date, detail: detail.trim() };
 }
 
 export function createPeopleRecords(pool: Pool) {

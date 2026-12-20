@@ -128,6 +128,45 @@ class InvitationController {
     return this.runtime.people.approve(workspace, user.id, record);
   }
 
+  @Get("api/workspaces/:workspace/records")
+  async workspaceRecords(@Req() request: Request, @Param("workspace") workspace: string, @Query("page") page: string) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    return this.runtime.modules.list(workspace, user.id, page);
+  }
+
+  @Post("api/workspaces/:workspace/records")
+  async createWorkspaceRecord(@Req() request: Request, @Param("workspace") workspace: string, @Query("page") page: string, @Body() body: unknown) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    return this.runtime.modules.create(workspace, user.id, page, body);
+  }
+
+  @Post("api/workspaces/:workspace/records/:record/approve")
+  @HttpCode(200)
+  async approveWorkspaceRecord(@Req() request: Request, @Param("workspace") workspace: string, @Param("record") record: string, @Query("page") page: string) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    if (!uuid.test(record)) throw new InvitationError(404, "Record not found.");
+    return this.runtime.modules.approve(workspace, user.id, page, record);
+  }
+
+  @Post("api/workspaces/:workspace/appointments/:record")
+  @HttpCode(200)
+  async updateWorkspaceAppointment(@Req() request: Request, @Param("workspace") workspace: string, @Param("record") record: string, @Body() body: unknown) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    if (!uuid.test(record)) throw new InvitationError(404, "Appointment not found.");
+    return this.runtime.modules.updateAppointment(workspace, user.id, record, body);
+  }
+
+  @Get("api/workspaces/:workspace/activity")
+  async workspaceActivity(@Req() request: Request, @Param("workspace") workspace: string) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    return this.runtime.modules.audit(workspace, user.id);
+  }
+
   @Post("api/workspaces/:workspace/invitations")
   async issue(@Req() request: Request, @Param("workspace") workspace: string,
     @Body() data: { email?: unknown; role?: unknown } | undefined) {

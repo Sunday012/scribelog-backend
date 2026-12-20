@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { getMigrations } from "better-auth/db/migration";
+import { migrateModuleRecords } from "./module-records.js";
 import { createPostgresRuntime } from "./postgres-runtime.js";
 
 type Runtime = ReturnType<typeof createPostgresRuntime>;
@@ -11,6 +12,7 @@ export async function migratePostgres(pool: Runtime["pool"], auth: Runtime["auth
     readFile(new URL(`../postgres/${file}`, import.meta.url), "utf8"),
   ));
   await pool.query(schema.join("\n"));
+  await migrateModuleRecords(pool);
 }
 
 if (import.meta.main) {

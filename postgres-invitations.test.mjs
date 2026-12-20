@@ -6,6 +6,7 @@ import test from "node:test";
 import pg from "pg";
 import { createAuth } from "./dist/auth.js";
 import { createInvitations } from "./dist/invitations.js";
+import { createModuleRecords } from "./dist/module-records.js";
 import { createPeopleRecords } from "./dist/people-records.js";
 import { createOrganisation } from "./dist/organisation.js";
 import { migratePostgres } from "./dist/migrate-postgres.js";
@@ -31,7 +32,7 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
     sendSms: async (phone, code) => smsCodes.set(phone, code),
   });
   await migratePostgres(pool, auth);
-  const app = await createApp({ pool, auth, invitations: createInvitations(pool), people: createPeopleRecords(pool), organisation: createOrganisation(pool), origin });
+  const app = await createApp({ pool, auth, invitations: createInvitations(pool), people: createPeopleRecords(pool), modules: createModuleRecords(pool), organisation: createOrganisation(pool), origin });
   await app.listen(port, "127.0.0.1");
   t.after(() => app.close());
 
@@ -165,5 +166,65 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
     assert.equal((await write(`${people}/${record.id}/approve`, {}, other)).status, 403);
     assert.equal((await write(`${people}/${record.id}/approve`, {})).body.record.status, "Approved");
     assert.equal((await read(people)).body.records[0].status, "Approved");
+  });
+
+  await t.test("connected dashboard sections persist scoped records and enforce workspace roles", async () => {
+    await pool.query("insert into app_workspace_member (workspace_id,user_id,role) values ($1,$2,'admin')", [root.id, rival.id]);
+    const recordsPath = (workspace, page, action = "") =>
+      `/api/workspaces/${workspace}/records${action}?page=${encodeURIComponent(page)}`;
+    const read = (path, actor) => request(path, { cookie: actor?.cookie });
+    const post = (path, data, actor) => request(path, { method: "POST", data, cookie: actor.cookie });
+    const workflows = {
+      "Staff & roles": "staff",
+      "Ministry plan": "drafts",
+      Attendance: "services",
+      Finance: "account-book",
+      Assets: "land",
+      Meetings: "minutes",
+      Events: "events",
+      "Record book": "teachings",
+      Documents: "documents",
+      Sanctions: "cases",
+      "Reports & returns": "operational",
+    };
+    const input = (workflow, title) => ({ workflow, title, status: "Draft", date: "2026-12-20", detail: "Test notes" });
+    const ministry = recordsPath(root.id, "Ministry plan");
+    assert.equal((await read(ministry)).status, 401);
+    assert.equal((await read(ministry, phoneOnly)).status, 404);
+    assert.equal((await post(ministry, input("drafts", "Viewer plan"), other)).status, 403);
+
+    let staffId;
+    for (const [page, workflow] of Object.entries(workflows)) {
+      const route = recordsPath(root.id, page);
+      const title = `Test ${page} record`;
+      const created = await post(route, input(workflow, title), rival);
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      const { id } = created.body.record;
+      if (page === "Staff & roles") staffId = id;
+      const listed = await read(route, other);
+      assert.equal(listed.status, 200, JSON.stringify(listed.body));
+      assert.deepEqual(listed.body.records.map((record) => [record.id, record.title]), [[id, title]]);
+      const approve = recordsPath(root.id, page, `/${id}/approve`);
+      assert.equal((await post(approve, {}, other)).status, 403);
+      assert.equal((await post(approve, {}, rival)).body.record.status, "Approved");
+    }
+
+    assert.equal((await read(recordsPath(area.id, "Ministry plan"), owner)).body.records.length, 0);
+    assert.equal((await read(recordsPath(area.id, "Sanctions"), owner)).status, 403);
+    assert.equal((await post(recordsPath(area.id, "Finance"), input("payments", "Branch payment"), owner)).status, 400);
+    const appointment = { ...input("appointments", "Test appointment"), staffPersonId: staffId };
+    assert.equal((await post(recordsPath(area.id, "Staff & roles"), appointment, owner)).status, 404);
+    const linked = await post(recordsPath(root.id, "Staff & roles"), appointment, rival);
+    assert.equal(linked.status, 201);
+    assert.equal(linked.body.record.fields.staff_person_id, staffId);
+    const edited = await post(`/api/workspaces/${root.id}/appointments/${linked.body.record.id}`, {
+      title: "Updated appointment", detail: "Test update",
+    }, rival);
+    assert.equal(edited.body.record.title, "Updated appointment");
+    const audit = `/api/workspaces/${root.id}/activity`;
+    assert.equal((await read(audit, other)).status, 403);
+    const result = await read(audit, owner);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.ok(result.body.entries.some((entry) => entry.page === "Ministry plan" && entry.action === "Approved record" && entry.actor === "rival"));
   });
 });
