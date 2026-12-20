@@ -2,6 +2,7 @@ import pg from "pg";
 import { createAuth } from "./auth.js";
 import { createDelivery } from "./delivery.js";
 import { createSandboxActivation, sandboxConfig } from "./sandbox-activation.js";
+import { createChurchProfiles } from "./church-profile.js";
 import { createInvitations } from "./invitations.js";
 
 export function createPostgresRuntime(env: NodeJS.ProcessEnv) {
@@ -17,5 +18,5 @@ export function createPostgresRuntime(env: NodeJS.ProcessEnv) {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 5, connectionTimeoutMillis: 5000, statement_timeout: 10000 });
   pool.on("error", (error) => console.error("Scribe Log database connection was interrupted", error.name));
   const auth = createAuth({ pool, origin, secret: BETTER_AUTH_SECRET, ...createDelivery(env) });
-  return { pool, auth, invitations: createInvitations(pool), activation: createSandboxActivation(pool, sandboxConfig(env, origin), fetch, BETTER_AUTH_SECRET), origin, trustedProxyIp: env.SCRIBELOG_TRUSTED_PROXY_IP };
+  return { pool, auth, invitations: createInvitations(pool), profiles: createChurchProfiles(pool), activation: createSandboxActivation(pool, sandboxConfig(env, origin), fetch, BETTER_AUTH_SECRET), origin, trustedProxyIp: env.SCRIBELOG_TRUSTED_PROXY_IP };
 }

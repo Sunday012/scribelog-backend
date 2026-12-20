@@ -67,6 +67,21 @@ class InvitationController {
     return { workspaces: await this.runtime.invitations.workspaces(user.id) };
   }
 
+  @Get("api/workspaces/:workspace/profile")
+  async workspaceProfile(@Req() request: Request, @Param("workspace") workspace: string) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    return this.runtime.profiles.read(workspace, user.id);
+  }
+
+  @Post("api/workspaces/:workspace/profile")
+  @HttpCode(200)
+  async saveWorkspaceProfile(@Req() request: Request, @Param("workspace") workspace: string, @Body() profile: unknown) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    return this.runtime.profiles.write(workspace, user.id, profile);
+  }
+
   @Post("api/workspaces/:workspace/invitations")
   async issue(@Req() request: Request, @Param("workspace") workspace: string,
     @Body() data: { email?: unknown; role?: unknown } | undefined) {
@@ -152,7 +167,12 @@ export async function createApp(runtime: Runtime) {
     }
     next();
   });
-  app.use(json({ limit: "4kb" }));
+  const smallJson = json({ limit: "4kb" });
+  const profileJson = json({ limit: "192kb", inflate: false });
+  app.use((request: Request, response: Response, next: NextFunction) => {
+    const isProfileWrite = request.method === "POST" && /^\/api\/workspaces\/[0-9a-f-]{36}\/profile\/?$/i.test(request.path);
+    (isProfileWrite ? profileJson : smallJson)(request, response, next);
+  });
   const server: Server = app.getHttpServer();
   server.requestTimeout = 15000;
   return app;

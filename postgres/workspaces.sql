@@ -55,3 +55,13 @@ create table if not exists app_sandbox_onboarding (
   responsibilities text[] not null default '{}',
   workspace_id uuid unique references app_workspace(id) on delete restrict
 );
+
+-- Profile metadata belongs to exactly one Prisma workspace.
+create table if not exists app_workspace_profile (
+  workspace_id uuid primary key references app_workspace(id) on delete cascade,
+  contact_email text not null default '' check (length(contact_email) <= 254),
+  phone text not null default '' check (length(phone) <= 40),
+  address text not null default '' check (length(address) <= 300),
+  website text not null default '' check (length(website) <= 300),
+  logo_data_url text check (length(logo_data_url) <= 180000)
+);
