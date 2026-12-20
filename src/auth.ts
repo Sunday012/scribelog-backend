@@ -7,16 +7,17 @@ import { verificationEmail } from "./verification-email.js";
 type AuthOptions = {
   pool: Pool;
   origin: string;
+  trustedOrigins?: string[];
   secret: string;
   sendEmail: (address: string, subject: string, url: string, content?: { html: string; text: string }) => Promise<unknown>;
   sendSms: (phone: string, code: string) => Promise<unknown>;
 };
 
-export function createAuth({ pool, origin, secret, sendEmail, sendSms }: AuthOptions) {
+export function createAuth({ pool, origin, trustedOrigins = [origin], secret, sendEmail, sendSms }: AuthOptions) {
   return betterAuth({
     appName: "Scribe Log",
     baseURL: origin,
-    trustedOrigins: [origin],
+    trustedOrigins,
     secret,
     database: pool,
     advanced: { ipAddress: { ipAddressHeaders: ["x-scribelog-client-ip"] } },

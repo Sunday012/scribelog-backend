@@ -3,7 +3,10 @@ import type { Pool, PoolClient } from "pg";
 import { InvitationError } from "./invitations.js";
 
 const sandbox = "https://sandbox-api.bachs.io";
-export const stagingOrigin = "https://scribelog-git-staging-sunday012s-projects.vercel.app";
+export const stagingOrigins: readonly string[] = [
+  "https://scribelog-git-staging-sunday012s-projects.vercel.app",
+  "https://scribelog-staging.vercel.app",
+];
 type User = { id: string; email: string; emailVerified: boolean };
 type Config = { key: string; product: string; amount: string; origin: string; testEmails: ReadonlySet<string>; allowVerifiedTesters: boolean };
 type Order = { id: string; user_id: string; email: string; church_name: string; product: string;
@@ -23,7 +26,7 @@ export function sandboxConfig(env: NodeJS.ProcessEnv, origin: string): Config | 
   const key = env.BACHS_SANDBOX_API_KEY;
   const product = env.BACHS_SANDBOX_PRODUCT_ID;
   const amount = env.BACHS_SANDBOX_TEST_AMOUNT;
-  const allowVerifiedTesters = env.BACHS_SANDBOX_ALLOW_ANY_VERIFIED_EMAIL === "true" && origin === stagingOrigin;
+  const allowVerifiedTesters = env.BACHS_SANDBOX_ALLOW_ANY_VERIFIED_EMAIL === "true" && stagingOrigins.includes(origin);
   const emails = [env.BACHS_SANDBOX_TEST_EMAIL ?? "", ...(env.BACHS_SANDBOX_TEST_EMAILS ?? "").split(",")].map((email) => email.trim().toLowerCase()).filter(Boolean);
   const testEmails = new Set(emails);
   if ((!allowVerifiedTesters && !testEmails.size) || testEmails.size > 50 || [...testEmails].some((email) => email.length > 254 || !/^[^\s@*,]+@[^\s@*,]+\.[^\s@*,]+$/.test(email) || email.endsWith("@phone.scribelog.invalid")) || !key?.startsWith("sk_sandbox_") || !product || !/^prod_[A-Za-z0-9_-]+$/.test(product)

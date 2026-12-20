@@ -275,7 +275,8 @@ export async function createApp(runtime: Runtime) {
       void authHandler(request, response).catch(next);
       return;
     }
-    if (request.method !== "GET" && request.headers.origin !== runtime.origin) {
+    const origins = runtime.trustedOrigins ?? [runtime.origin];
+    if (request.method !== "GET" && !origins.includes(request.headers.origin ?? "")) {
       response.status(403).json({ error: "Origin not allowed." });
       return;
     }

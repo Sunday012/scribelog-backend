@@ -197,6 +197,8 @@ test("open sandbox checkout is limited to verified email accounts on the staging
   const openEnv = { ...env, BACHS_SANDBOX_TEST_EMAIL: "", BACHS_SANDBOX_ALLOW_ANY_VERIFIED_EMAIL: "true" };
   const settings = sandboxConfig(openEnv, previewOrigin);
   assert.equal(sandboxConfig({ ...openEnv, SCRIBELOG_ENABLE_SANDBOX_ACTIVATION: "false" }, previewOrigin), null);
+  assert.equal(sandboxConfig(openEnv, "https://scribelog-staging.vercel.app").allowVerifiedTesters, true);
+  assert.throws(() => sandboxConfig(openEnv, "https://scribelog-staging.vercel.app.example.org"));
   assert.throws(() => sandboxConfig(openEnv, "https://scribelog-one.vercel.app"));
   assert.throws(() => sandboxConfig(openEnv, "https://scribelog-git-staging-sunday012s-projects.vercel.app.example.org"));
   assert.throws(() => sandboxConfig({ ...openEnv, BACHS_SANDBOX_API_KEY: "sk_live_fake" }, previewOrigin));
