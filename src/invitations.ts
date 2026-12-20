@@ -129,7 +129,7 @@ export function createInvitations(pool: Pool, secret: string) {
         };
       });
     },
-    async copyCode(workspace: string, user: string, id: string) {
+    async copyCode(workspace: string, user: string, id: string, replaceLegacy = false) {
       return transaction(async (db) => {
         const isOwner = await requireManager(db, workspace, user);
         const { rows: [invite] } = await db.query<{ protected_code: Buffer | null; token_hash: Buffer; setup_level_id: string | null }>(
@@ -139,10 +139,18 @@ export function createInvitations(pool: Pool, secret: string) {
            where i.workspace_id = $1 and i.id = $2 and i.accepted_at is null
              and i.revoked_at is null and i.expires_at > clock_timestamp()
              and ($3::boolean or (i.setup_level_id is not null and i.invited_by = $4))
-           for share of i`, [workspace, id, isOwner, user],
+           ${replaceLegacy ? "for update of i" : "for share of i"} for share of issuer`, [workspace, id, isOwner, user],
         );
         if (!invite || (invite.setup_level_id && (await nextTier(db, workspace)).next?.id !== invite.setup_level_id)) {
           throw new InvitationError(404, "This invitation is no longer active.");
+        }
+        if (replaceLegacy) {
+          if (invite.protected_code) throw new InvitationError(409, "This invitation already has a copyable code. Refresh its history.");
+          const code = generateInvitationCode();
+          const hash = digest(normalizeInvitationCode(code)!);
+          await db.query("update app_workspace_invitation set token_hash=$3, protected_code=$4 where workspace_id=$1 and id=$2",
+            [workspace, id, hash, protectedCodes.seal(code, workspace, hash)]);
+          return { code };
         }
         const code = invite.protected_code && protectedCodes.open(invite.protected_code, workspace, invite.token_hash);
         if (!code) throw new InvitationError(409, "This code can’t be copied from history. Create a new invitation if you need a code.");

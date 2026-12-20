@@ -156,6 +156,21 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   assert.equal(legacyJoin.status, 200);
   assert.equal(legacyJoin.body.workspaceId, root.id);
 
+  const oldCode = randomBytes(32).toString("hex");
+  const { rows: [oldInvite] } = await pool.query(
+    "insert into app_workspace_invitation (workspace_id, invited_by, role, token_hash) values ($1,$2,'viewer',$3) returning id, expires_at",
+    [area.id, owner.id, createHash("sha256").update(oldCode).digest()],
+  );
+  const replaceCode = (cookie) => request(`${route}/${oldInvite.id}/replace-code`, { method: "POST", cookie, data: {} });
+  assert.equal((await replaceCode(other.cookie)).status, 403);
+  const replaced = await replaceCode(owner.cookie);
+  assert.equal(replaced.status, 200);
+  assert.equal((await verify(oldCode)).status, 409);
+  assert.equal((await verify(replaced.body.code)).status, 200);
+  assert.deepEqual((await copy(oldInvite.id, owner.cookie)).body, replaced.body);
+  assert.equal((await replaceCode(owner.cookie)).status, 409);
+  assert.equal((await history()).body.invitations.find(({ id }) => id === oldInvite.id).expires_at, oldInvite.expires_at.toISOString());
+
   const statuses = (await history()).body.invitations.map(({ status }) => status);
   assert.ok(statuses.includes("Used") && statuses.includes("Revoked") && statuses.includes("Expired"));
 

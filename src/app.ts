@@ -204,6 +204,15 @@ class InvitationController {
     return this.runtime.invitations.copyCode(workspace, user.id, id);
   }
 
+  @Post("api/workspaces/:workspace/invitations/:id/replace-code")
+  @HttpCode(200)
+  async replaceInvitationCode(@Req() request: Request, @Param("workspace") workspace: string, @Param("id") id: string) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    this.checkId(id);
+    return this.runtime.invitations.copyCode(workspace, user.id, id, true);
+  }
+
   @Delete("api/workspaces/:workspace/invitations/:id")
   @HttpCode(204)
   async revoke(@Req() request: Request, @Param("workspace") workspace: string, @Param("id") id: string) {
