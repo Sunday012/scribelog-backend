@@ -4,7 +4,7 @@ import { InvitationError } from "./invitations.js";
 
 const sandbox = "https://sandbox-api.bachs.io";
 type User = { id: string; email: string; emailVerified: boolean };
-type Config = { key: string; product: string; amount: string; origin: string; testEmail: string };
+type Config = { key: string; product: string; amount: string; origin: string; testEmails: ReadonlySet<string> };
 type Order = { id: string; user_id: string; email: string; church_name: string; product: string;
   amount: string; checkout_id: string | null; checkout_url: string | null; workspace_id: string | null };
 
@@ -22,10 +22,11 @@ export function sandboxConfig(env: NodeJS.ProcessEnv, origin: string): Config | 
   const key = env.BACHS_SANDBOX_API_KEY;
   const product = env.BACHS_SANDBOX_PRODUCT_ID;
   const amount = env.BACHS_SANDBOX_TEST_AMOUNT;
-  const testEmail = env.BACHS_SANDBOX_TEST_EMAIL?.trim().toLowerCase();
-  if (!testEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(testEmail) || !key?.startsWith("sk_sandbox_") || !product || !/^prod_[A-Za-z0-9_-]+$/.test(product)
-    || !amount || !(Number(minor(amount)) > 0)) throw new Error("Set the Bachs sandbox key, one-time NGN test product, matching test amount and tester email.");
-  return { key, product, amount, origin, testEmail };
+  const emails = [env.BACHS_SANDBOX_TEST_EMAIL ?? "", ...(env.BACHS_SANDBOX_TEST_EMAILS ?? "").split(",")].map((email) => email.trim().toLowerCase()).filter(Boolean);
+  const testEmails = new Set(emails);
+  if (!testEmails.size || testEmails.size > 50 || [...testEmails].some((email) => email.length > 254 || !/^[^\s@*,]+@[^\s@*,]+\.[^\s@*,]+$/.test(email) || email.endsWith("@phone.scribelog.invalid")) || !key?.startsWith("sk_sandbox_") || !product || !/^prod_[A-Za-z0-9_-]+$/.test(product)
+    || !amount || !(Number(minor(amount)) > 0)) throw new Error("Set the Bachs sandbox key, one-time NGN test product, matching test amount and one or more comma-separated tester emails.");
+  return { key, product, amount, origin, testEmails };
 }
 
 export function isPaidSandboxCheckout(details: Record<string, unknown>, order: Pick<Order, "id" | "checkout_id" | "amount">) {
@@ -42,7 +43,7 @@ export function createSandboxActivation(pool: Pool, config: Config | null, reque
     if (!user.emailVerified || /@phone\.scribelog\.invalid$/i.test(user.email)) {
       throw new InvitationError(403, "Verify an email address before starting sandbox checkout.");
     }
-    if (user.email.toLowerCase() !== config.testEmail) throw new InvitationError(403, "Sandbox checkout is restricted to the configured tester.");
+    if (!config.testEmails.has(user.email.trim().toLowerCase())) throw new InvitationError(403, "Sandbox checkout is restricted to the configured test accounts.");
     return config;
   }
 
@@ -182,9 +183,9 @@ export function createSandboxActivation(pool: Pool, config: Config | null, reque
       } finally { db.release(); }
     },
     config(user: User) {
-      const allowed = enabled && user.emailVerified && user.email.toLowerCase() === config?.testEmail;
+      const allowed = enabled && user.emailVerified && Boolean(config?.testEmails.has(user.email.trim().toLowerCase()));
       return { enabled: allowed, ...(allowed && codeSecret ? { codeOnboarding: true } : {}),
-        ...(user.email.toLowerCase() === config?.testEmail ? { amount: config.amount, currency: "NGN" } : {}) };
+        ...(allowed && config ? { amount: config.amount, currency: "NGN" } : {}) };
     },
     async start(user: User, rawName: unknown) {
       const settings = requireBuyer(user);

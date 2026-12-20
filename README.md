@@ -38,14 +38,14 @@ Prisma database. Do not enable it on a real workspace database.
    fixed-price **one-time NGN product** and a sandbox key limited to payments
    read/write. Set `BACHS_SANDBOX_API_KEY`, `BACHS_SANDBOX_PRODUCT_ID`,
    `BACHS_SANDBOX_TEST_AMOUNT` (decimal NGN, matching the product exactly), and
-   `BACHS_SANDBOX_TEST_EMAIL` as backend configuration. Keep pricing there
+   `BACHS_SANDBOX_TEST_EMAIL` (one verified tester) and/or `BACHS_SANDBOX_TEST_EMAILS` (comma-separated verified testers, up to 50 total) as backend configuration. Keep pricing there
    until a real price is approved.
 2. Run the Postgres migration. Set
    `SCRIBELOG_ENABLE_SANDBOX_ACTIVATION=true` on the sandbox backend only.
    Configure its trusted browser origin as normal for Better Auth. For email
    verification, set a sending-only Resend key in `RESEND_API_KEY` and a
    sender on its verified domain in `SCRIBELOG_EMAIL_FROM`.
-3. Use the verified tester account in the connected workspace portal to enter
+3. Use a verified account from the test email list in the connected workspace portal to enter
    a church name and open Bachs. Only use sandbox payment details. On return,
    select **Verify sandbox payment**. The server checks the checkout and
    associated payment directly with Bachs and provisions the Prisma workspace

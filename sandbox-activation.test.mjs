@@ -172,3 +172,22 @@ test("expired onboarding code cannot be verified or redeemed", async () => {
   await assert.rejects(f.service.redeemOnboardingCode(buyer,code,"Grace Chapel"), says(/expired/i));
   assert.equal(f.count(), 0);
 });
+
+test("comma-separated test emails are normalized and each needs verification", async () => {
+  const settings = sandboxConfig({ ...env, BACHS_SANDBOX_TEST_EMAILS: " Tester@EXAMPLE.org , second@example.org, tester@example.org " }, origin);
+  assert.deepEqual([...settings.testEmails], ["tester@example.org", "second@example.org"]);
+  const noPool = { query: async () => { throw Error("Allowed tester reached the database."); } };
+  const forbiddenRequest = async () => { throw Error("Should not call Bachs."); };
+  const service = createSandboxActivation(noPool, settings, forbiddenRequest, "fixture-secret-for-tests-only");
+  const second = { id: "second-tester", email: "Second@Example.org", emailVerified: true };
+  assert.equal(service.config(buyer).enabled, true);
+  assert.deepEqual(service.config(second), { enabled: true, codeOnboarding: true, amount: "100.00", currency: "NGN" });
+  assert.equal(service.config({ ...second, emailVerified: false }).enabled, false);
+  assert.equal(service.config({ ...second, email: "other@example.org" }).enabled, false);
+  await assert.rejects(service.startOnboarding(second), /Allowed tester reached the database/);
+  await assert.rejects(service.startOnboarding({ ...second, emailVerified: false }), says(/verify/i));
+  await assert.rejects(service.startOnboarding({ ...second, email: "other@example.org" }), says(/restricted/i));
+  for (const list of ["", ",  ,", "tester@example.org,invalid", "*@example.org", "test@phone.scribelog.invalid"]) {
+    assert.throws(() => sandboxConfig({ ...env, BACHS_SANDBOX_TEST_EMAIL: "", BACHS_SANDBOX_TEST_EMAILS: list }, origin));
+  }
+});
