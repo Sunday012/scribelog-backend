@@ -3,8 +3,9 @@ import type { Pool, PoolClient } from "pg";
 import { InvitationError } from "./invitations.js";
 
 const sandbox = "https://sandbox-api.bachs.io";
+const openTestOrigin = "https://scribelog-git-staging-sunday012s-projects.vercel.app";
 type User = { id: string; email: string; emailVerified: boolean };
-type Config = { key: string; product: string; amount: string; origin: string; testEmails: ReadonlySet<string> };
+type Config = { key: string; product: string; amount: string; origin: string; testEmails: ReadonlySet<string>; allowVerifiedTesters: boolean };
 type Order = { id: string; user_id: string; email: string; church_name: string; product: string;
   amount: string; checkout_id: string | null; checkout_url: string | null; workspace_id: string | null };
 
@@ -22,11 +23,12 @@ export function sandboxConfig(env: NodeJS.ProcessEnv, origin: string): Config | 
   const key = env.BACHS_SANDBOX_API_KEY;
   const product = env.BACHS_SANDBOX_PRODUCT_ID;
   const amount = env.BACHS_SANDBOX_TEST_AMOUNT;
+  const allowVerifiedTesters = env.BACHS_SANDBOX_ALLOW_ANY_VERIFIED_EMAIL === "true" && origin === openTestOrigin;
   const emails = [env.BACHS_SANDBOX_TEST_EMAIL ?? "", ...(env.BACHS_SANDBOX_TEST_EMAILS ?? "").split(",")].map((email) => email.trim().toLowerCase()).filter(Boolean);
   const testEmails = new Set(emails);
-  if (!testEmails.size || testEmails.size > 50 || [...testEmails].some((email) => email.length > 254 || !/^[^\s@*,]+@[^\s@*,]+\.[^\s@*,]+$/.test(email) || email.endsWith("@phone.scribelog.invalid")) || !key?.startsWith("sk_sandbox_") || !product || !/^prod_[A-Za-z0-9_-]+$/.test(product)
-    || !amount || !(Number(minor(amount)) > 0)) throw new Error("Set the Bachs sandbox key, one-time NGN test product, matching test amount and one or more comma-separated tester emails.");
-  return { key, product, amount, origin, testEmails };
+  if ((!allowVerifiedTesters && !testEmails.size) || testEmails.size > 50 || [...testEmails].some((email) => email.length > 254 || !/^[^\s@*,]+@[^\s@*,]+\.[^\s@*,]+$/.test(email) || email.endsWith("@phone.scribelog.invalid")) || !key?.startsWith("sk_sandbox_") || !product || !/^prod_[A-Za-z0-9_-]+$/.test(product)
+    || !amount || !(Number(minor(amount)) > 0)) throw new Error("Set the Bachs sandbox key, one-time NGN test product, matching test amount, and either an approved tester email or open testing on the staging origin.");
+  return { key, product, amount, origin, testEmails, allowVerifiedTesters };
 }
 
 export function isPaidSandboxCheckout(details: Record<string, unknown>, order: Pick<Order, "id" | "checkout_id" | "amount">) {
@@ -38,12 +40,19 @@ export function isPaidSandboxCheckout(details: Record<string, unknown>, order: P
 
 export function createSandboxActivation(pool: Pool, config: Config | null, request = fetch, codeSecret?: string) {
   const enabled = Boolean(config);
+  function isTestAccount(user: User, settings: Config) {
+    const email = user.email.trim().toLowerCase();
+    return user.emailVerified && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+      && !email.endsWith("@phone.scribelog.invalid")
+      && (settings.allowVerifiedTesters || settings.testEmails.has(email));
+  }
+
   function requireBuyer(user: User) {
     if (!config) throw new InvitationError(503, "Sandbox checkout is not configured.");
     if (!user.emailVerified || /@phone\.scribelog\.invalid$/i.test(user.email)) {
       throw new InvitationError(403, "Verify an email address before starting sandbox checkout.");
     }
-    if (!config.testEmails.has(user.email.trim().toLowerCase())) throw new InvitationError(403, "Sandbox checkout is restricted to the configured test accounts.");
+    if (!isTestAccount(user, config)) throw new InvitationError(403, "Sandbox checkout is restricted to the configured test accounts.");
     return config;
   }
 
@@ -183,7 +192,7 @@ export function createSandboxActivation(pool: Pool, config: Config | null, reque
       } finally { db.release(); }
     },
     config(user: User) {
-      const allowed = enabled && user.emailVerified && Boolean(config?.testEmails.has(user.email.trim().toLowerCase()));
+      const allowed = config !== null && isTestAccount(user, config);
       return { enabled: allowed, ...(allowed && codeSecret ? { codeOnboarding: true } : {}),
         ...(allowed && config ? { amount: config.amount, currency: "NGN" } : {}) };
     },

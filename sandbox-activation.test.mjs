@@ -191,3 +191,26 @@ test("comma-separated test emails are normalized and each needs verification", a
     assert.throws(() => sandboxConfig({ ...env, BACHS_SANDBOX_TEST_EMAIL: "", BACHS_SANDBOX_TEST_EMAILS: list }, origin));
   }
 });
+
+test("open sandbox checkout is limited to verified email accounts on the staging origin", async () => {
+  const previewOrigin = "https://scribelog-git-staging-sunday012s-projects.vercel.app";
+  const openEnv = { ...env, BACHS_SANDBOX_TEST_EMAIL: "", BACHS_SANDBOX_ALLOW_ANY_VERIFIED_EMAIL: "true" };
+  const settings = sandboxConfig(openEnv, previewOrigin);
+  assert.equal(sandboxConfig({ ...openEnv, SCRIBELOG_ENABLE_SANDBOX_ACTIVATION: "false" }, previewOrigin), null);
+  assert.throws(() => sandboxConfig(openEnv, "https://scribelog-one.vercel.app"));
+  assert.throws(() => sandboxConfig(openEnv, "https://scribelog-git-staging-sunday012s-projects.vercel.app.example.org"));
+  assert.throws(() => sandboxConfig({ ...openEnv, BACHS_SANDBOX_API_KEY: "sk_live_fake" }, previewOrigin));
+  const prodAllowlist = sandboxConfig({ ...env, BACHS_SANDBOX_ALLOW_ANY_VERIFIED_EMAIL: "true" }, "https://scribelog-one.vercel.app");
+  assert.equal(prodAllowlist.allowVerifiedTesters, false);
+
+  const noPool = { query: async () => { throw Error("Verified tester reached checkout."); } };
+  const service = createSandboxActivation(noPool, settings, fetch, "fixture-secret");
+  const anonymousPhone = { ...buyer, email: "tester@phone.scribelog.invalid" };
+  const newTester = { ...buyer, id: "new-test-account", email: "new-tester@example.org" };
+  assert.equal(service.config(newTester).enabled, true);
+  assert.equal(service.config({ ...newTester, emailVerified: false }).enabled, false);
+  assert.equal(service.config(anonymousPhone).enabled, false);
+  await assert.rejects(service.startOnboarding(newTester), /Verified tester reached checkout/);
+  await assert.rejects(service.startOnboarding({ ...newTester, emailVerified: false }), says(/verify/i));
+  await assert.rejects(service.startOnboarding(anonymousPhone), says(/verify/i));
+});

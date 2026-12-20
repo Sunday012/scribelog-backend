@@ -38,7 +38,9 @@ Prisma database. Do not enable it on a real workspace database.
    fixed-price **one-time NGN product** and a sandbox key limited to payments
    read/write. Set `BACHS_SANDBOX_API_KEY`, `BACHS_SANDBOX_PRODUCT_ID`,
    `BACHS_SANDBOX_TEST_AMOUNT` (decimal NGN, matching the product exactly), and
-   `BACHS_SANDBOX_TEST_EMAIL` (one verified tester) and/or `BACHS_SANDBOX_TEST_EMAILS` (comma-separated verified testers, up to 50 total) as backend configuration. Keep pricing there
+   either `BACHS_SANDBOX_TEST_EMAIL` / `BACHS_SANDBOX_TEST_EMAILS` for an explicit list (up to 50), or
+   `BACHS_SANDBOX_ALLOW_ANY_VERIFIED_EMAIL=true` for the specific Scribe Log staging preview.
+   Open testing is ignored for all other origins and never permits phone-only accounts. Keep pricing there
    until a real price is approved.
 2. Run the Postgres migration. Set
    `SCRIBELOG_ENABLE_SANDBOX_ACTIVATION=true` on the sandbox backend only.
