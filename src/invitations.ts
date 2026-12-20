@@ -1,13 +1,17 @@
 import { createHash } from "node:crypto";
 
-import { HttpException } from "@nestjs/common";
+import { readFile } from "node:fs/promises";
 import type { Pool, PoolClient } from "pg";
 import { generateInvitationCode, normalizeInvitationCode } from "./invitation-code.js";
 
-export class InvitationError extends HttpException {
-  constructor(status: number, message: string) {
-    super({ error: message }, status);
-  }
+import { InvitationError } from "./invitation-error.js";
+import { insertChurchUnit, organisationChildLevel, organisationLevels, organisationRoot } from "./organisation.js";
+
+export { InvitationError } from "./invitation-error.js";
+
+export async function migrateInvitationSetup(pool: Pool) {
+  const schema = await readFile(new URL("../postgres/invitation-setup.sql", import.meta.url), "utf8");
+  await pool.query(schema);
 }
 
 const unavailable = () => new InvitationError(409, "This invitation is unavailable for your account.");
@@ -46,37 +50,39 @@ export function createInvitations(pool: Pool) {
       );
       return rows;
     },
-    async issue(workspace: string, user: string, { email, role }: { email: string | null; role: "admin" | "viewer" }) {
+    async issue(workspace: string, user: string, { email, role, setupLevelId }: { email: string | null; role: "admin" | "viewer"; setupLevelId?: string }) {
       return transaction(async (db) => {
         await requireOwner(db, workspace, user);
         const { rows: [unit] } = await db.query(
-          "select id, name, tier from app_workspace where id = $1 for no key update", [workspace],
+          "select id, name, tier, parent_id, organisation_level_id from app_workspace where id = $1 for no key update", [workspace],
         );
+        const setupLevel = setupLevelId ? await organisationChildLevel(db, unit, (await organisationRoot(db, workspace)).id, setupLevelId) : null;
         if (email) {
-          const { rowCount } = await db.query(
-            `select 1 from app_workspace_member m join "user" u on u.id = m.user_id
+          const { rows: [existing] } = await db.query<{ role: string }>(
+            `select m.role from app_workspace_member m join "user" u on u.id = m.user_id
              where m.workspace_id = $1 and lower(u.email) = $2`, [workspace, email],
           );
-          if (rowCount) throw new InvitationError(409, "This email already belongs to the workspace.");
+          if (!setupLevel && existing && !(role === "admin" && existing.role === "viewer")) throw new InvitationError(409, "This email already belongs to the workspace.");
           await db.query(
             `update app_workspace_invitation set revoked_at = now()
-             where workspace_id = $1 and email = $2 and accepted_at is null and revoked_at is null and expires_at > now()`,
-            [workspace, email],
+             where workspace_id = $1 and email = $2 and setup_level_id is not distinct from $3
+               and accepted_at is null and revoked_at is null and expires_at > now()`,
+            [workspace, email, setupLevelId ?? null],
           );
         }
         const code = generateInvitationCode();
         const { rows: [invitation] } = await db.query(
-          `insert into app_workspace_invitation (workspace_id, invited_by, email, role, token_hash)
-           values ($1, $2, $3, $4, $5) returning id, expires_at`, [workspace, user, email, role, digest(normalizeInvitationCode(code)!)],
+          `insert into app_workspace_invitation (workspace_id, invited_by, email, role, token_hash, setup_level_id)
+           values ($1, $2, $3, $4, $5, $6) returning id, expires_at`, [workspace, user, email, role, digest(normalizeInvitationCode(code)!), setupLevelId ?? null],
         );
-        return { ...invitation, code, workspace: unit };
+        return { ...invitation, code, workspace: { id: unit.id, name: unit.name, tier: unit.tier }, setupTier: setupLevel?.name };
       });
     },
     async history(workspace: string, user: string, offset: number) {
       return transaction(async (db) => {
         await requireOwner(db, workspace, user);
         const { rows } = await db.query(
-          `select i.id, i.email, i.role, i.created_at, i.expires_at,
+          `select i.id, i.email, i.role, i.created_at, i.expires_at, i.setup_level_id,
             case when i.accepted_at is not null then 'Used'
                  when i.revoked_at is not null then 'Revoked'
                  when i.expires_at <= now() then 'Expired'
@@ -87,7 +93,14 @@ export function createInvitations(pool: Pool) {
            where i.workspace_id = $1 order by i.created_at desc, i.id desc limit 21 offset $2`,
           [workspace, offset],
         );
-        return { invitations: rows.slice(0, 20), hasMore: rows.length > 20 };
+        const page = rows.slice(0, 20);
+        if (!page.some((row) => row.setup_level_id)) return { invitations: page, hasMore: rows.length > 20 };
+        const { id: rootId } = await organisationRoot(db, workspace);
+        const names = new Map((await organisationLevels(db, rootId)).map(({ id, name }) => [id, name]));
+        return {
+          invitations: page.map((row) => ({ ...row, setup_tier: names.get(row.setup_level_id) })),
+          hasMore: rows.length > 20,
+        };
       });
     },
     async revoke(workspace: string, user: string, id: string) {
@@ -113,20 +126,35 @@ export function createInvitations(pool: Pool) {
       if (!rowCount) throw new InvitationError(409, "This invitation code is invalid or no longer active.");
       return { valid: true };
     },
-    async redeem(code: string, user: { id: string; email: string | null }) {
+    async redeem(code: string, user: { id: string; email: string | null }, churchName?: unknown) {
       return transaction(async (db) => {
+        const hash = digest(code);
+        const { rows: [target] } = await db.query(
+          "select workspace_id, setup_level_id from app_workspace_invitation where token_hash = $1", [hash],
+        );
+        if (!target) throw new InvitationError(409, "This invitation code is invalid or no longer active.");
+        const root = target.setup_level_id ? await organisationRoot(db, target.workspace_id) : null;
+        if (root && churchName !== undefined) {
+          await db.query("select id from app_workspace where id = $1 for no key update", [root.id]);
+        }
         const { rows: [invite] } = await db.query(
           `select *, expires_at <= clock_timestamp() as expired from app_workspace_invitation where token_hash = $1 for update`,
-          [digest(code)],
+          [hash],
         );
         if (!invite || invite.revoked_at || (invite.email && invite.email !== user.email)) throw unavailable();
+        if (!user.email && (invite.role === "admin" || invite.setup_level_id)) {
+          throw new InvitationError(403, "Verify your email before using an administrator invitation.");
+        }
         if (invite.accepted_at) {
-          if (invite.accepted_by !== user.id) throw unavailable();
-          const { rowCount } = await db.query(
-            "select 1 from app_workspace_member where workspace_id = $1 and user_id = $2", [invite.workspace_id, user.id],
+          const workspaceId = invite.setup_level_id ? invite.provisioned_workspace_id : invite.workspace_id;
+          if (invite.accepted_by !== user.id || !workspaceId) throw unavailable();
+          const { rows: [membership] } = await db.query(
+            `select m.role, p.workspace_id as profile_id from app_workspace_member m
+             left join app_workspace_profile p on p.workspace_id = m.workspace_id
+             where m.workspace_id = $1 and m.user_id = $2`, [workspaceId, user.id],
           );
-          if (!rowCount) throw unavailable();
-          return { workspaceId: invite.workspace_id };
+          if (!membership) throw unavailable();
+          return { workspaceId, setupProfile: Boolean(invite.setup_level_id && !membership.profile_id && membership.role !== "viewer") };
         }
         if (invite.expired) throw unavailable();
         const { rowCount } = await db.query(
@@ -134,9 +162,27 @@ export function createInvitations(pool: Pool) {
           [invite.workspace_id, invite.invited_by],
         );
         if (!rowCount) throw unavailable();
+        if (invite.setup_level_id && root) {
+          const { rows: [parent] } = await db.query("select * from app_workspace where id = $1", [invite.workspace_id]);
+          const level = await organisationChildLevel(db, parent, root.id, invite.setup_level_id);
+          if (churchName === undefined) return { setup: { tier: level.name, parentName: parent.name } };
+          const unit = await insertChurchUnit(db, parent.id, level, churchName);
+          await db.query(
+            `insert into app_workspace_member (workspace_id, user_id, role)
+             select $1::uuid, user_id, 'owner' from app_workspace_member where workspace_id = $2 and role = 'owner'
+             union all select $1::uuid, $3::text, 'admin' on conflict do nothing`, [unit.id, parent.id, user.id],
+          );
+          await db.query(
+            "update app_workspace_invitation set accepted_at = now(), accepted_by = $2, provisioned_workspace_id = $3 where id = $1",
+            [invite.id, user.id, unit.id],
+          );
+          return { workspaceId: unit.id, setupProfile: true };
+        }
+        if (churchName !== undefined) throw new InvitationError(400, "This invitation is for an existing workspace.");
         await db.query(
           `insert into app_workspace_member (workspace_id, user_id, role) values ($1, $2, $3)
-           on conflict (workspace_id, user_id) do nothing`, [invite.workspace_id, user.id, invite.role],
+           on conflict (workspace_id, user_id) do update set role = 'admin'
+           where app_workspace_member.role = 'viewer' and excluded.role = 'admin'`, [invite.workspace_id, user.id, invite.role],
         );
         await db.query("update app_workspace_invitation set accepted_at = now(), accepted_by = $2 where id = $1", [invite.id, user.id]);
         return { workspaceId: invite.workspace_id };

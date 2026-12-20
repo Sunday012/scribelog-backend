@@ -169,16 +169,18 @@ class InvitationController {
 
   @Post("api/workspaces/:workspace/invitations")
   async issue(@Req() request: Request, @Param("workspace") workspace: string,
-    @Body() data: { email?: unknown; role?: unknown } | undefined) {
+    @Body() data: { email?: unknown; role?: unknown; setupLevelId?: unknown } | undefined) {
     const user = await this.session(request);
     this.checkId(workspace);
     const email = typeof data?.email === "string" ? data.email.trim().toLowerCase() : null;
     const role = data?.role ?? "viewer";
+    const setupLevelId = data?.setupLevelId;
     if ((data?.email != null && (!email || email.length > 254 || !emailPattern.test(email))) ||
-      (role !== "viewer" && role !== "admin") || (!email && role !== "viewer")) {
-      throw new InvitationError(400, "Choose a valid email and role. Code-only invitations grant Member access.");
+      (role !== "viewer" && role !== "admin") ||
+      (setupLevelId !== undefined && (role !== "admin" || typeof setupLevelId !== "string" || !setupLevelId || setupLevelId.length > 36))) {
+      throw new InvitationError(400, "Choose a valid recipient, role and church tier.");
     }
-    return this.runtime.invitations.issue(workspace, user.id, { email, role });
+    return this.runtime.invitations.issue(workspace, user.id, { email, role, setupLevelId });
   }
 
   @Get("api/workspaces/:workspace/invitations")
@@ -212,7 +214,7 @@ class InvitationController {
   @Post("api/invitations/redeem")
   @HttpCode(200)
   @Header("Cache-Control", "no-store")
-  async redeem(@Req() request: Request, @Body("code") rawCode: unknown) {
+  async redeem(@Req() request: Request, @Body("code") rawCode: unknown, @Body("churchName") churchName: unknown) {
     const user = await this.session(request);
     const email = user.emailVerified && !user.email.endsWith("@phone.scribelog.invalid") ? user.email.toLowerCase() : null;
     if (!email && !(user.phoneNumber && user.phoneNumberVerified)) {
@@ -220,7 +222,7 @@ class InvitationController {
     }
     const code = normalizeInvitationCode(rawCode);
     if (!code) throw new InvitationError(400, "Enter the complete invitation code.");
-    return this.runtime.invitations.redeem(code, { id: user.id, email });
+    return this.runtime.invitations.redeem(code, { id: user.id, email }, churchName);
   }
 
   private async session(request: Request) {

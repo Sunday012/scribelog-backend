@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { getMigrations } from "better-auth/db/migration";
+import { migrateInvitationSetup } from "./invitations.js";
 import { migrateModuleRecords } from "./module-records.js";
 import { createPostgresRuntime } from "./postgres-runtime.js";
 
@@ -13,6 +14,7 @@ export async function migratePostgres(pool: Runtime["pool"], auth: Runtime["auth
   ));
   await pool.query(schema.join("\n"));
   await migrateModuleRecords(pool);
+  await migrateInvitationSetup(pool);
 }
 
 if (import.meta.main) {

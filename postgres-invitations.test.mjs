@@ -32,26 +32,28 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
     sendSms: async (phone, code) => smsCodes.set(phone, code),
   });
   await migratePostgres(pool, auth);
-  const app = await createApp({ pool, auth, invitations: createInvitations(pool), people: createPeopleRecords(pool), modules: createModuleRecords(pool), organisation: createOrganisation(pool), origin });
+  const app = await createApp({ pool, auth, invitations: createInvitations(pool), people: createPeopleRecords(pool), modules: createModuleRecords(pool), organisation: createOrganisation(pool), origin, trustedProxyIp: "127.0.0.1" });
   await app.listen(port, "127.0.0.1");
   t.after(() => app.close());
 
-  async function request(path, { method = "GET", data, cookie } = {}) {
+  async function request(path, { method = "GET", data, cookie, clientIp } = {}) {
     const response = await fetch(new URL(path, origin), {
       method, redirect: "manual",
-      headers: { Origin: origin, ...(cookie ? { Cookie: cookie } : {}), ...(data ? { "Content-Type": "application/json" } : {}) },
+      headers: { Origin: origin, ...(clientIp ? { "X-Forwarded-For": clientIp } : {}), ...(cookie ? { Cookie: cookie } : {}), ...(data ? { "Content-Type": "application/json" } : {}) },
       body: data ? JSON.stringify(data) : undefined,
     });
     return { status: response.status, body: await response.json().catch(() => null), cookie: response.headers.getSetCookie().map((entry) => entry.split(";")[0]).join("; ") };
   }
 
+  let nextClient = 1;
   async function register(email) {
+    const clientIp = `192.0.2.${nextClient++}`;
     const password = "test-password-for-integration";
-    const signup = await request("/api/auth/sign-up/email", { method: "POST", data: { email, name: email.split("@")[0], password } });
+    const signup = await request("/api/auth/sign-up/email", { method: "POST", clientIp, data: { email, name: email.split("@")[0], password } });
     assert.equal(signup.status, 200, JSON.stringify(signup.body));
     assert.ok(emailLinks.has(email));
-    await request(emailLinks.get(email));
-    const signIn = await request("/api/auth/sign-in/email", { method: "POST", data: { email, password } });
+    await request(emailLinks.get(email), { clientIp });
+    const signIn = await request("/api/auth/sign-in/email", { method: "POST", clientIp, data: { email, password } });
     assert.equal(signIn.status, 200, JSON.stringify(signIn.body));
     return { id: signIn.body.user.id, cookie: signIn.cookie };
   }
@@ -79,7 +81,7 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
 
   assert.equal((await request(route)).status, 401);
   assert.equal((await request(route, { cookie: other.cookie })).status, 403);
-  assert.equal((await issue({ role: "admin" })).status, 400);
+  assert.equal((await issue({ role: "owner" })).status, 400);
   const code = await issue({ role: "viewer" });
   assert.equal(code.status, 201, JSON.stringify(code.body));
   assert.equal(code.body.workspace.tier, "Area");
@@ -226,5 +228,53 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
     const result = await read(audit, owner);
     assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.ok(result.body.entries.some((entry) => entry.page === "Ministry plan" && entry.action === "Approved record" && entry.actor === "rival"));
+  });
+
+  await t.test("code-only admins and pastor setup codes stay within the owner-selected workspace and tier", async () => {
+    const pastor = await register("pastor@example.test");
+    const zone = "74a54142-f1ab-4e51-b58c-f6b5eb57ed03";
+    const addLevels = await request(`/api/workspaces/${root.id}/organisation/levels`, {
+      method: "POST", cookie: owner.cookie,
+      data: { levels: [{ id: "headquarters", name: "Main branch" }, { id: zone, name: "Zone" }, { id: "branch", name: "Branch" }] },
+    });
+    assert.equal(addLevels.status, 200, JSON.stringify(addLevels.body));
+    const rootInvites = `/api/workspaces/${root.id}/invitations`;
+    const rootIssue = (data, actor = owner) => request(rootInvites, { method: "POST", data, cookie: actor.cookie });
+    assert.equal((await rootIssue({ role: "viewer", setupLevelId: zone })).status, 400);
+    assert.equal((await rootIssue({ role: "admin", setupLevelId: "headquarters" })).status, 400);
+    assert.equal((await rootIssue({ role: "admin", setupLevelId: zone }, rival)).status, 403);
+    const issued = await rootIssue({ role: "admin", setupLevelId: zone });
+    assert.equal(issued.status, 201, JSON.stringify(issued.body));
+    assert.equal(issued.body.setupTier, "Zone");
+    const code = issued.body.code;
+    assert.equal((await redeem(code)).status, 401);
+    assert.equal((await redeem(code, phoneOnly.cookie)).status, 403);
+    const setup = await redeem(code, pastor.cookie);
+    assert.deepEqual(setup.body, { setup: { tier: "Zone", parentName: "Grace Church" } });
+    assert.deepEqual((await request("/api/workspaces", { cookie: pastor.cookie })).body.workspaces, []);
+    const complete = (name, cookie = pastor.cookie) =>
+      request("/api/invitations/redeem", { method: "POST", cookie, data: { code, churchName: name } });
+    assert.equal((await complete(" ")).status, 400);
+    const [completed, concurrent] = await Promise.all([complete("Central Zone"), complete("Duplicate Zone")]);
+    assert.equal(completed.status, 200, JSON.stringify(completed.body));
+    assert.equal(concurrent.body.workspaceId, completed.body.workspaceId);
+    assert.equal(completed.body.setupProfile, true);
+    assert.equal((await complete("Other Zone", other.cookie)).status, 409);
+    const child = completed.body.workspaceId;
+    const assigned = (await request("/api/workspaces", { cookie: pastor.cookie })).body.workspaces;
+    assert.deepEqual(assigned.map(({ id, role, parent_id, tier }) => [id, role, parent_id, tier]), [[child, "admin", root.id, "Zone"]]);
+    const ownerMemberships = (await request("/api/workspaces", { cookie: owner.cookie })).body.workspaces;
+    assert.ok(ownerMemberships.some(({ id, role }) => id === child && role === "owner"));
+    const history = (await request(rootInvites, { cookie: owner.cookie })).body.invitations;
+    assert.ok(history.some((item) => item.id === issued.body.id && item.status === "Used" && item.setup_tier === "Zone"));
+
+    const codeOnlyAdmin = await issue({ role: "admin" });
+    assert.equal(codeOnlyAdmin.status, 201, JSON.stringify(codeOnlyAdmin.body));
+    assert.equal((await redeem(codeOnlyAdmin.body.code, phoneOnly.cookie)).status, 403);
+    const joined = await redeem(codeOnlyAdmin.body.code, pastor.cookie);
+    assert.equal(joined.body.workspaceId, area.id);
+    const workspaces = (await request("/api/workspaces", { cookie: pastor.cookie })).body.workspaces;
+    assert.ok(workspaces.some(({ id, role }) => id === area.id && role === "admin"));
+    assert.ok(workspaces.every(({ id }) => id !== root.id));
   });
 });

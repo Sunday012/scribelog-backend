@@ -1,11 +1,15 @@
 import { createApp } from "./app.js";
+import { migrateInvitationSetup } from "./invitations.js";
 import { migrateModuleRecords } from "./module-records.js";
 import { stagingOrigin } from "./sandbox-activation.js";
 import { createPostgresRuntime } from "./postgres-runtime.js";
 
 const runtime = createPostgresRuntime(process.env);
 // The staging deployment applies this additive schema before serving record requests.
-if (runtime.origin === stagingOrigin) await migrateModuleRecords(runtime.pool);
+if (runtime.origin === stagingOrigin) {
+  await migrateModuleRecords(runtime.pool);
+  await migrateInvitationSetup(runtime.pool);
+}
 
 const app = await createApp(runtime);
 await app.listen(Number(process.env.PORT ?? 4180), "0.0.0.0");

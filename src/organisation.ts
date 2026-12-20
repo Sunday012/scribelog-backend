@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import { InvitationError } from "./invitations.js";
+import { InvitationError } from "./invitation-error.js";
 
 type Level = { id: string; name: string };
 type Unit = { id: string; name: string; tier: string; parent_id: string | null; organisation_level_id: string | null };
@@ -33,6 +33,46 @@ function position(unit: Unit, levels: Level[]) {
     : name.toLowerCase() === unit.tier.toLowerCase() || id === unit.tier.toLowerCase());
 }
 
+export async function organisationRoot(db: PoolClient, workspaceId: string) {
+  const { rows: [root] } = await db.query<{ id: string }>(
+    `with recursive ancestors(id, parent_id) as (
+       select id, parent_id from app_workspace where id = $1
+       union select w.id, w.parent_id from app_workspace w join ancestors a on w.id = a.parent_id
+     ) select id from ancestors where parent_id is null`, [workspaceId],
+  );
+  if (!root) throw new InvitationError(409, "The workspace structure is unavailable.");
+  return root;
+}
+
+export async function organisationLevels(db: PoolClient, rootId: string) {
+  const { rows: [config] } = await db.query<{ levels: Level[] }>(
+    "select levels from app_workspace_organisation where root_workspace_id = $1", [rootId],
+  );
+  return config?.levels ?? defaults;
+}
+
+export async function organisationChildLevel(db: PoolClient, parent: Unit, rootId: string, levelId: unknown) {
+  const levels = await organisationLevels(db, rootId);
+  const parentIndex = position(parent, levels);
+  const childIndex = levels.findIndex(({ id }) => id === levelId);
+  if (parentIndex < 0 || childIndex <= parentIndex) throw new InvitationError(400, "Choose a valid level below this workspace.");
+  return levels[childIndex];
+}
+
+export async function insertChurchUnit(db: PoolClient, parentId: string, level: Level, rawName: unknown) {
+  const name = label(rawName, 100);
+  if (!name) throw new InvitationError(400, "Enter a church unit name between 2 and 100 characters.");
+  const { rowCount: duplicate } = await db.query(
+    "select 1 from app_workspace where parent_id = $1 and lower(name) = lower($2)", [parentId, name],
+  );
+  if (duplicate) throw new InvitationError(409, "A church unit with this name already exists here.");
+  const { rows: [unit] } = await db.query<Unit>(
+    `insert into app_workspace (name, tier, parent_id, organisation_level_id)
+     values ($1, $2, $3, $4) returning *`, [name, level.name, parentId, level.id],
+  );
+  return unit;
+}
+
 export function createOrganisation(pool: Pool) {
   async function transaction<T>(callback: (db: PoolClient) => Promise<T>) {
     const db = await pool.connect();
@@ -54,20 +94,9 @@ export function createOrganisation(pool: Pool) {
     );
     if (!current) throw new InvitationError(404, "Workspace not found.");
     if (write && current.role === "viewer") throw new InvitationError(403, "Only owners and admins can change the organisation.");
-    const { rows: [root] } = await db.query<{ id: string }>(
-      `with recursive ancestors(id, parent_id) as (
-         select id, parent_id from app_workspace where id = $1
-         union select w.id, w.parent_id from app_workspace w join ancestors a on w.id = a.parent_id
-       ) select id from ancestors where parent_id is null`, [workspace],
-    );
-    if (!root) throw new InvitationError(409, "The workspace structure is unavailable.");
+    const root = await organisationRoot(db, workspace);
     if (write) await db.query("select id from app_workspace where id = $1 for no key update", [root.id]);
     return { current, root };
-  }
-
-  async function levelsFor(db: PoolClient, rootId: string) {
-    const { rows: [config] } = await db.query<{ levels: Level[] }>("select levels from app_workspace_organisation where root_workspace_id = $1", [rootId]);
-    return config?.levels ?? defaults;
   }
 
   async function subtree(db: PoolClient, id: string, max?: number) {
@@ -85,7 +114,7 @@ export function createOrganisation(pool: Pool) {
     read(workspace: string, user: string) {
       return transaction(async (db) => {
         const { current, root } = await access(db, workspace, user, false);
-        const levels = await levelsFor(db, root.id);
+        const levels = await organisationLevels(db, root.id);
         const units = await subtree(db, workspace, 501);
         return {
           levels, units: units.slice(0, 500), truncated: units.length > 500,
@@ -100,7 +129,7 @@ export function createOrganisation(pool: Pool) {
         const { current, root } = await access(db, workspace, user, true);
         if (current.parent_id) throw new InvitationError(403, "Edit the hierarchy from the main branch.");
         const levels = validateOrganisationLevels(rawLevels);
-        const previous = await levelsFor(db, root.id);
+        const previous = await organisationLevels(db, root.id);
         const units = await subtree(db, workspace);
         const nextPositions = new Map(levels.map(({ id }, index) => [id, index]));
         const previousIds = new Map(units.flatMap((unit) => {
@@ -135,21 +164,8 @@ export function createOrganisation(pool: Pool) {
     createUnit(workspace: string, user: string, body: { name?: unknown; levelId?: unknown } | undefined) {
       return transaction(async (db) => {
         const { current, root } = await access(db, workspace, user, true);
-        const levels = await levelsFor(db, root.id);
-        const name = label(body?.name, 100);
-        if (!name) throw new InvitationError(400, "Enter a church unit name between 2 and 100 characters.");
-        const parentIndex = position(current, levels);
-        const childIndex = levels.findIndex(({ id }) => id === body?.levelId);
-        if (parentIndex < 0 || childIndex <= parentIndex) throw new InvitationError(400, "Choose a valid level below this workspace.");
-        const level = levels[childIndex];
-        const { rowCount: duplicate } = await db.query(
-          "select 1 from app_workspace where parent_id = $1 and lower(name) = lower($2)", [workspace, name],
-        );
-        if (duplicate) throw new InvitationError(409, "A church unit with this name already exists here.");
-        const { rows: [unit] } = await db.query<Unit>(
-          `insert into app_workspace (name, tier, parent_id, organisation_level_id)
-           values ($1, $2, $3, $4) returning *`, [name, level.name, workspace, level.id],
-        );
+        const level = await organisationChildLevel(db, current, root.id, body?.levelId);
+        const unit = await insertChurchUnit(db, workspace, level, body?.name);
         // Owners retain stewardship. Only the acting admin is copied; viewers are never inherited.
         await db.query(`insert into app_workspace_member(workspace_id, user_id, role)
           select $1, user_id, role from app_workspace_member
