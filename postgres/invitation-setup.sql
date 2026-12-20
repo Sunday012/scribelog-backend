@@ -1,6 +1,7 @@
 select pg_advisory_xact_lock(52617, 2);
 
 alter table app_workspace_invitation
+  add column if not exists protected_code bytea,
   add column if not exists setup_level_id text,
   add column if not exists provisioned_workspace_id uuid references app_workspace(id) on delete set null;
 

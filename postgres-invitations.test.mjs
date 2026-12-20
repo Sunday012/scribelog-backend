@@ -26,13 +26,14 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   const origin = `http://127.0.0.1:${port}`;
   const emailLinks = new Map();
   const smsCodes = new Map();
+  const secret = randomBytes(32).toString("hex");
   const auth = createAuth({
-    pool, origin, secret: randomBytes(32).toString("hex"),
+    pool, origin, secret,
     sendEmail: async (address, subject, url, content) => emailLinks.set(address, { subject, url, content }),
     sendSms: async (phone, code) => smsCodes.set(phone, code),
   });
   await migratePostgres(pool, auth);
-  const app = await createApp({ pool, auth, invitations: createInvitations(pool), people: createPeopleRecords(pool), modules: createModuleRecords(pool), organisation: createOrganisation(pool), origin, trustedProxyIp: "127.0.0.1" });
+  const app = await createApp({ pool, auth, invitations: createInvitations(pool, secret), people: createPeopleRecords(pool), modules: createModuleRecords(pool), organisation: createOrganisation(pool), origin, trustedProxyIp: "127.0.0.1" });
   await app.listen(port, "127.0.0.1");
   t.after(() => app.close());
 
@@ -42,7 +43,7 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
       headers: { Origin: origin, ...(clientIp ? { "X-Forwarded-For": clientIp } : {}), ...(cookie ? { Cookie: cookie } : {}), ...(data ? { "Content-Type": "application/json" } : {}) },
       body: data ? JSON.stringify(data) : undefined,
     });
-    return { status: response.status, body: await response.json().catch(() => null), cookie: response.headers.getSetCookie().map((entry) => entry.split(";")[0]).join("; ") };
+    return { status: response.status, cacheControl: response.headers.get("cache-control"), body: await response.json().catch(() => null), cookie: response.headers.getSetCookie().map((entry) => entry.split(";")[0]).join("; ") };
   }
 
   let nextClient = 1;
@@ -83,6 +84,7 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   const redeem = (code, cookie) => request("/api/invitations/redeem", { method: "POST", data: { code }, cookie });
   const verify = (code) => request("/api/invitations/verify", { method: "POST", data: { code } });
   const history = () => request(route, { cookie: owner.cookie });
+  const copy = (id, cookie, base = route) => request(`${base}/${id}/copy-code`, { method: "POST", cookie, data: {} });
 
   assert.equal((await request(route)).status, 401);
   assert.equal((await request(route, { cookie: other.cookie })).status, 403);
@@ -101,10 +103,23 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   const before = await history();
   assert.equal(before.body.invitations[0].status, "Active");
   assert.equal(JSON.stringify(before.body).includes(code.body.code), false);
+  assert.equal(before.body.invitations[0].can_copy, true);
+  assert.equal(before.body.invitations[0].protected_code, undefined);
+  const copied = await copy(code.body.id, owner.cookie);
+  assert.equal(copied.status, 200);
+  assert.equal(copied.cacheControl, "no-store");
+  assert.deepEqual(copied.body, { code: code.body.code });
+  assert.equal((await copy(code.body.id)).status, 401);
+  assert.equal((await copy(code.body.id, other.cookie)).status, 403);
+  assert.equal((await copy(code.body.id, owner.cookie, `/api/workspaces/${root.id}/invitations`)).status, 404);
+  const { rows: [stored] } = await pool.query("select protected_code from app_workspace_invitation where id=$1", [code.body.id]);
+  assert.equal(stored.protected_code.includes(Buffer.from(code.body.code)), false);
 
   const first = await redeem(code.body.code.toLowerCase().replaceAll("-", " "), phoneOnly.cookie);
   assert.equal(first.status, 200, JSON.stringify(first.body));
   assert.equal(first.body.workspaceId, area.id);
+  assert.equal((await copy(code.body.id, owner.cookie)).status, 404);
+  assert.equal((await history()).body.invitations.find((row) => row.id === code.body.id).can_copy, false);
   assert.equal((await verify(code.body.code)).status, 409);
   assert.equal((await redeem(code.body.code, other.cookie)).status, 409);
   assert.deepEqual((await request("/api/workspaces", { cookie: phoneOnly.cookie })).body.workspaces.map(({ id, role }) => [id, role]), [[area.id, "viewer"]]);
@@ -117,11 +132,13 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   assert.equal((await redeem(renewed.body.code, other.cookie)).status, 409);
   assert.equal((await request(`${route}/${replacement.body.id}`, { method: "DELETE", cookie: owner.cookie })).status, 204);
   assert.equal((await verify(replacement.body.code)).status, 409);
+  assert.equal((await copy(replacement.body.id, owner.cookie)).status, 404);
   assert.equal((await redeem(replacement.body.code, other.cookie)).status, 409);
 
   const expired = await issue({});
   await pool.query("update app_workspace_invitation set expires_at = now() - interval '1 second' where id = $1", [expired.body.id]);
   assert.equal((await verify(expired.body.code)).status, 409);
+  assert.equal((await copy(expired.body.id, owner.cookie)).status, 404);
   assert.equal((await redeem(expired.body.code, other.cookie)).status, 409);
   const rival = await register("rival@example.test");
   const racing = await issue({});
@@ -129,11 +146,12 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   assert.deepEqual(results.map(({ status }) => status).sort(), [200, 409]);
 
   const legacyCode = randomBytes(32).toString("hex");
-  await pool.query(
-    "insert into app_workspace_invitation (workspace_id, invited_by, role, token_hash) values ($1, $2, 'viewer', $3)",
+  const { rows: [legacy] } = await pool.query(
+    "insert into app_workspace_invitation (workspace_id, invited_by, role, token_hash) values ($1, $2, 'viewer', $3) returning id",
     [root.id, owner.id, createHash("sha256").update(legacyCode).digest()],
   );
   assert.equal((await verify(legacyCode.toUpperCase())).status, 200);
+  assert.equal((await copy(legacy.id, owner.cookie, `/api/workspaces/${root.id}/invitations`)).status, 409);
   const legacyJoin = await redeem(legacyCode.toUpperCase(), other.cookie);
   assert.equal(legacyJoin.status, 200);
   assert.equal(legacyJoin.body.workspaceId, root.id);
@@ -252,6 +270,7 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
     assert.equal(issued.status, 201, JSON.stringify(issued.body));
     assert.equal(issued.body.setupTier, "Zone");
     const code = issued.body.code;
+    assert.deepEqual((await copy(issued.body.id, owner.cookie, rootInvites)).body, { code });
     assert.equal((await redeem(code)).status, 401);
     assert.equal((await redeem(code, phoneOnly.cookie)).status, 403);
     const setup = await redeem(code, pastor.cookie);

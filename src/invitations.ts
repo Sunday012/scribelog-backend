@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { Pool, PoolClient } from "pg";
 import { generateInvitationCode, normalizeInvitationCode } from "./invitation-code.js";
+import { invitationCodeStorage } from "./invitation-code-storage.js";
 
 import { InvitationError } from "./invitation-error.js";
 import { insertChurchUnit, organisationChildLevel, organisationLevels, organisationRoot } from "./organisation.js";
@@ -17,7 +18,8 @@ export async function migrateInvitationSetup(pool: Pool) {
 const unavailable = () => new InvitationError(409, "This invitation is unavailable for your account.");
 const digest = (code: string) => createHash("sha256").update(code).digest();
 
-export function createInvitations(pool: Pool) {
+export function createInvitations(pool: Pool, secret: string) {
+  const protectedCodes = invitationCodeStorage(secret);
   async function transaction<T>(work: (db: PoolClient) => Promise<T>) {
     const db = await pool.connect();
     try {
@@ -64,16 +66,18 @@ export function createInvitations(pool: Pool) {
           );
           if (!setupLevel && existing && !(role === "admin" && existing.role === "viewer")) throw new InvitationError(409, "This email already belongs to the workspace.");
           await db.query(
-            `update app_workspace_invitation set revoked_at = now()
+            `update app_workspace_invitation set revoked_at = now(), protected_code = null
              where workspace_id = $1 and email = $2 and setup_level_id is not distinct from $3
                and accepted_at is null and revoked_at is null and expires_at > now()`,
             [workspace, email, setupLevelId ?? null],
           );
         }
         const code = generateInvitationCode();
+        const hash = digest(normalizeInvitationCode(code)!);
+        const protectedCode = protectedCodes.seal(code, workspace, hash);
         const { rows: [invitation] } = await db.query(
-          `insert into app_workspace_invitation (workspace_id, invited_by, email, role, token_hash, setup_level_id)
-           values ($1, $2, $3, $4, $5, $6) returning id, expires_at`, [workspace, user, email, role, digest(normalizeInvitationCode(code)!), setupLevelId ?? null],
+          `insert into app_workspace_invitation (workspace_id, invited_by, email, role, token_hash, setup_level_id, protected_code)
+           values ($1, $2, $3, $4, $5, $6, $7) returning id, expires_at`, [workspace, user, email, role, hash, setupLevelId ?? null, protectedCode],
         );
         return { ...invitation, code, workspace: { id: unit.id, name: unit.name, tier: unit.tier }, setupTier: setupLevel?.name };
       });
@@ -83,6 +87,8 @@ export function createInvitations(pool: Pool) {
         await requireOwner(db, workspace, user);
         const { rows } = await db.query(
           `select i.id, i.email, i.role, i.created_at, i.expires_at, i.setup_level_id,
+            (i.protected_code is not null and i.accepted_at is null and i.revoked_at is null
+             and i.expires_at > now() and m.user_id is not null) as can_copy,
             case when i.accepted_at is not null then 'Used'
                  when i.revoked_at is not null then 'Revoked'
                  when i.expires_at <= now() then 'Expired'
@@ -103,11 +109,27 @@ export function createInvitations(pool: Pool) {
         };
       });
     },
+    async copyCode(workspace: string, user: string, id: string) {
+      return transaction(async (db) => {
+        await requireOwner(db, workspace, user);
+        const { rows: [invite] } = await db.query<{ protected_code: Buffer | null; token_hash: Buffer }>(
+          `select i.protected_code, i.token_hash from app_workspace_invitation i
+           join app_workspace_member issuer
+             on issuer.workspace_id = i.workspace_id and issuer.user_id = i.invited_by and issuer.role = 'owner'
+           where i.workspace_id = $1 and i.id = $2 and i.accepted_at is null
+             and i.revoked_at is null and i.expires_at > clock_timestamp() for share of i`, [workspace, id],
+        );
+        if (!invite) throw new InvitationError(404, "This invitation is no longer active.");
+        const code = invite.protected_code && protectedCodes.open(invite.protected_code, workspace, invite.token_hash);
+        if (!code) throw new InvitationError(409, "This code can’t be copied from history. Create a new invitation if you need a code.");
+        return { code };
+      });
+    },
     async revoke(workspace: string, user: string, id: string) {
       return transaction(async (db) => {
         await requireOwner(db, workspace, user);
         const { rowCount } = await db.query(
-          `update app_workspace_invitation set revoked_at = now()
+          `update app_workspace_invitation set revoked_at = now(), protected_code = null
            where workspace_id = $1 and id = $2 and accepted_at is null and revoked_at is null and expires_at > now()`,
           [workspace, id],
         );
@@ -173,7 +195,7 @@ export function createInvitations(pool: Pool) {
              union all select $1::uuid, $3::text, 'admin' on conflict do nothing`, [unit.id, parent.id, user.id],
           );
           await db.query(
-            "update app_workspace_invitation set accepted_at = now(), accepted_by = $2, provisioned_workspace_id = $3 where id = $1",
+            "update app_workspace_invitation set accepted_at = now(), protected_code = null, accepted_by = $2, provisioned_workspace_id = $3 where id = $1",
             [invite.id, user.id, unit.id],
           );
           return { workspaceId: unit.id, setupProfile: true };
@@ -184,7 +206,7 @@ export function createInvitations(pool: Pool) {
            on conflict (workspace_id, user_id) do update set role = 'admin'
            where app_workspace_member.role = 'viewer' and excluded.role = 'admin'`, [invite.workspace_id, user.id, invite.role],
         );
-        await db.query("update app_workspace_invitation set accepted_at = now(), accepted_by = $2 where id = $1", [invite.id, user.id]);
+        await db.query("update app_workspace_invitation set accepted_at = now(), protected_code = null, accepted_by = $2 where id = $1", [invite.id, user.id]);
         return { workspaceId: invite.workspace_id };
       });
     },

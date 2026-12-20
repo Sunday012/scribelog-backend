@@ -194,6 +194,16 @@ class InvitationController {
     return this.runtime.invitations.history(workspace, user.id, offset);
   }
 
+  @Post("api/workspaces/:workspace/invitations/:id/copy-code")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  async copyInvitationCode(@Req() request: Request, @Param("workspace") workspace: string, @Param("id") id: string) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    this.checkId(id);
+    return this.runtime.invitations.copyCode(workspace, user.id, id);
+  }
+
   @Delete("api/workspaces/:workspace/invitations/:id")
   @HttpCode(204)
   async revoke(@Req() request: Request, @Param("workspace") workspace: string, @Param("id") id: string) {
