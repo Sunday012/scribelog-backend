@@ -6,15 +6,25 @@ type Level = { id: string; name: string };
 type Unit = { id: string; name: string; tier: string; parent_id: string | null; organisation_level_id: string | null; fac_code?: string | null };
 type Role = "owner" | "admin" | "viewer";
 
-const defaults: Level[] = [{ id: "headquarters", name: "Main branch" }, { id: "branch", name: "Branch" }];
+const mainBranch = "Main Branch";
+const defaults: Level[] = [{ id: "headquarters", name: mainBranch }, { id: "branch", name: "Branch" }];
 const idFormat = /^(headquarters|branch|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const label = (value: unknown, max: number) => typeof value === "string" && value.trim().length >= 2 && value.trim().length <= max && !/[\u0000-\u001f\u007f]/.test(value)
   ? value.trim() : null;
 
+function mainBranchName(name: string) {
+  const suffix = name.trim()
+    .replace(/^main\s+branch\b(?:\s*[-–—:]\s*|\s*)/i, "")
+    .replace(/^headquarters?$/i, "")
+    .trim();
+  return suffix ? `${mainBranch} - ${suffix}` : mainBranch;
+}
+
 export function validateOrganisationLevels(raw: unknown): Level[] {
   if (!Array.isArray(raw) || raw.length < 2 || raw.length > 12) throw new InvitationError(400, "Use between 2 and 12 church levels.");
   const result = raw.map((item) => {
-    const name = label(item?.name, 60);
+    const supplied = label(item?.name, 60);
+    const name = supplied && item?.id === "headquarters" ? label(mainBranchName(supplied), 60) : supplied;
     if (!name || typeof item?.id !== "string" || !idFormat.test(item.id)) {
       throw new InvitationError(400, "Give each level a valid name.");
     }
@@ -49,7 +59,19 @@ export async function organisationLevels(db: PoolClient, rootId: string) {
   const { rows: [config] } = await db.query<{ levels: Level[] }>(
     "select levels from app_workspace_organisation where root_workspace_id = $1", [rootId],
   );
-  return config?.levels ?? defaults;
+  return config?.levels.map((level) => level.id === "headquarters" ? { ...level, name: mainBranchName(level.name) } : level) ?? defaults;
+}
+
+async function levelsWithFacCodes(db: PoolClient, rootId: string, levels: Level[]) {
+  // Call in hierarchy order so coincident abbreviations get consistent suffixes.
+  const coded: (Level & { facCode: string })[] = [];
+  for (const level of levels) {
+    const { rows: [item] } = await db.query<{ code: string }>(
+      "select app_fac_tier_code($1, $2, $3) as code", [rootId, level.id, level.name],
+    );
+    coded.push({ ...level, facCode: item.code });
+  }
+  return coded;
 }
 
 export function organisationChildLevels(parent: Unit, levels: Level[]) {
@@ -125,7 +147,7 @@ export function createOrganisation(pool: Pool) {
         const levels = await organisationLevels(db, root.id);
         const units = await subtree(db, workspace, 501);
         return {
-          levels, units: units.slice(0, 500), truncated: units.length > 500,
+          levels: await levelsWithFacCodes(db, root.id, levels), units: units.slice(0, 500), truncated: units.length > 500,
           canEditLevels: !current.parent_id && current.role !== "viewer",
           canCreateUnit: current.role !== "viewer" && position(current, levels) >= 0 && position(current, levels) < levels.length - 1,
           parentLevelIndex: position(current, levels),
@@ -166,7 +188,7 @@ export function createOrganisation(pool: Pool) {
             (unit.tier !== level.name || !unit.organisation_level_id)).map(({id}) => id);
           if (ids.length) await db.query("update app_workspace set tier = $1, organisation_level_id = $2 where id = any($3::uuid[])", [level.name, level.id, ids]);
         }
-        return { levels };
+        return { levels: await levelsWithFacCodes(db, root.id, levels) };
       });
     },
     createUnit(workspace: string, user: string, body: { name?: unknown; levelId?: unknown } | undefined) {
