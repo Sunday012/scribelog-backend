@@ -94,7 +94,7 @@ export function createSandboxActivation(pool: Pool, config: Config | null, reque
       let url: URL;
       try { url = new URL(String(session.checkout_url)); }
       catch { throw new InvitationError(502, "Bachs did not return a checkout link."); }
-      if (url.origin !== "https://checkout.bachs.io" || url.username || url.password
+      if (url.origin !== "https://sandbox-checkout.bachs.io" || url.username || url.password
         || typeof session.checkout_id !== "string" || !/^chk_[A-Za-z0-9_-]+$/.test(session.checkout_id)
         || session.reference !== order.id) throw new InvitationError(502, "Bachs returned an unexpected checkout.");
       await pool.query("update app_sandbox_activation set checkout_id=$1,checkout_url=$2 where id=$3 and checkout_id is null",

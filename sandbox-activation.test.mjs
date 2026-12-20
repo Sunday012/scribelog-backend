@@ -35,7 +35,7 @@ function fixture() {
   let workspaces = 0;
   let verification = { ...checkout };
   let actualPayment = { ...payment };
-  let responseCheckoutUrl = "https://checkout.bachs.io/c/fixture";
+  let responseCheckoutUrl = "https://sandbox-checkout.bachs.io/c/fixture";
   const rows = (item) => ({ rows: item ? [{ ...item }] : [] });
   const pool = {
     async query(sql, values) {
@@ -98,8 +98,8 @@ test("verified allowlisted user only; no requests for anybody else", async () =>
 
 test("retries reuse checkout; confirmed payment makes exactly one workspace", async () => {
   const f = fixture();
-  assert.equal((await f.service.start(buyer, "Grace Chapel")).checkoutUrl, "https://checkout.bachs.io/c/fixture");
-  assert.equal((await f.service.start(buyer, "Another name")).checkoutUrl, "https://checkout.bachs.io/c/fixture");
+  assert.equal((await f.service.start(buyer, "Grace Chapel")).checkoutUrl, "https://sandbox-checkout.bachs.io/c/fixture");
+  assert.equal((await f.service.start(buyer, "Another name")).checkoutUrl, "https://sandbox-checkout.bachs.io/c/fixture");
   assert.deepEqual(f.calls, ["POST"]);
   await assert.rejects(f.service.finish({ ...buyer, id: "other-user" }), says(/no sandbox checkout/i));
   f.checkout({ payment_status: "processing" });
@@ -117,9 +117,11 @@ test("retries reuse checkout; confirmed payment makes exactly one workspace", as
 
 test("reject foreign checkout redirects; an expired checkout can be restarted", async () => {
   const f = fixture();
+  f.url("https://checkout.bachs.io/c/fixture");
+  await assert.rejects(f.service.start(buyer, "Grace Chapel"), says(/unexpected checkout/i));
   f.url("https://evil.test/c/fixture");
   await assert.rejects(f.service.start(buyer, "Grace Chapel"), says(/unexpected checkout/i));
-  f.url("https://checkout.bachs.io/c/fixture");
+  f.url("https://sandbox-checkout.bachs.io/c/fixture");
   assert((await f.service.start(buyer, "Grace Chapel")).checkoutUrl);
   f.checkout({ status: "expired" });
   await assert.rejects(f.service.finish(buyer), says(/expired or was cancelled/i));
