@@ -81,6 +81,13 @@ export function createInvitations(pool: Pool, secret: string) {
           throw new InvitationError(400, isOwner ? "Choose a tier below this workspace." : "You can only invite someone to set up the next tier below this workspace.");
         }
         if (email) {
+          // The workspace row is already locked, so concurrent sends share this budget.
+          const { rows: [{ count }] } = await db.query<{ count: number }>(
+            `select count(*)::int as count from app_workspace_invitation
+             where workspace_id = $1 and email is not null and created_at > now() - interval '1 hour'`,
+            [workspace],
+          );
+          if (count >= 30) throw new InvitationError(429, "This workspace has reached its hourly email invitation limit. Try again later or share a code-only invitation.");
           const { rows: [existing] } = await db.query<{ role: string }>(
             `select m.role from app_workspace_member m join "user" u on u.id = m.user_id
              where m.workspace_id = $1 and lower(u.email) = $2`, [workspace, email],

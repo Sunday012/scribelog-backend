@@ -180,7 +180,31 @@ class InvitationController {
       (setupLevelId !== undefined && (role !== "admin" || typeof setupLevelId !== "string" || !setupLevelId || setupLevelId.length > 36))) {
       throw new InvitationError(400, "Choose a valid recipient, role and church tier.");
     }
-    return this.runtime.invitations.issue(workspace, user.id, { email, role, setupLevelId });
+    const invite = await this.runtime.invitations.issue(workspace, user.id, { email, role, setupLevelId });
+    if (!email) return invite;
+
+    // Use the app's configured origin, not client-controlled headers, and keep the code out of request URLs.
+    const url = new URL("/invite", this.runtime.origin);
+    url.hash = new URLSearchParams({ invitation: invite.code }).toString();
+    const purpose = invite.setupTier
+      ? `set up a new ${invite.setupTier} church under ${invite.workspace.name}`
+      : `join ${invite.workspace.name} as ${role === "admin" ? "an admin" : "a member"}`;
+    const text = `You’ve been invited to ${purpose} on Scribe Log.
+
+Accept your invitation: ${url.href}
+
+Invitation code: ${invite.code}
+Sign in with the email address that received this invitation. This single-use invitation expires after seven days.
+
+If you weren’t expecting this invitation, you can ignore this email.`;
+    try {
+      await this.runtime.sendEmail(email, "Your Scribe Log invitation", url.href, { text }, `workspace-invite/${invite.id}`);
+      return { ...invite, emailStatus: "sent" };
+    } catch {
+      // Keep the valid invite available to share. Never expose the provider response, recipient, or code in logs.
+      console.warn("Scribe Log invitation email was not confirmed", invite.id);
+      return { ...invite, emailStatus: "unconfirmed" };
+    }
   }
 
   @Get("api/workspaces/:workspace/invitations")

@@ -22,6 +22,7 @@ export function createPostgresRuntime(env: NodeJS.ProcessEnv) {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 5, connectionTimeoutMillis: 5000, statement_timeout: 10000 });
   pool.on("error", (error) => console.error("Scribe Log database connection was interrupted", error.name));
   const trustedOrigins = isStaging ? [...stagingOrigins] : [origin];
-  const auth = createAuth({ pool, origin, trustedOrigins, secret: BETTER_AUTH_SECRET, ...createDelivery(env) });
-  return { pool, auth, invitations: createInvitations(pool, BETTER_AUTH_SECRET), profiles: createChurchProfiles(pool), organisation: createOrganisation(pool), people: createPeopleRecords(pool), modules: createModuleRecords(pool), activation: createSandboxActivation(pool, sandboxConfig(env, origin), fetch, BETTER_AUTH_SECRET), origin, trustedOrigins, trustedProxyIp: env.SCRIBELOG_TRUSTED_PROXY_IP };
+  const delivery = createDelivery(env);
+  const auth = createAuth({ pool, origin, trustedOrigins, secret: BETTER_AUTH_SECRET, ...delivery });
+  return { pool, auth, sendEmail: delivery.sendEmail, invitations: createInvitations(pool, BETTER_AUTH_SECRET), profiles: createChurchProfiles(pool), organisation: createOrganisation(pool), people: createPeopleRecords(pool), modules: createModuleRecords(pool), activation: createSandboxActivation(pool, sandboxConfig(env, origin), fetch, BETTER_AUTH_SECRET), origin, trustedOrigins, trustedProxyIp: env.SCRIBELOG_TRUSTED_PROXY_IP };
 }

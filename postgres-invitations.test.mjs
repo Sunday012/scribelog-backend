@@ -26,6 +26,11 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   const origin = `http://127.0.0.1:${port}`;
   const emailLinks = new Map();
   const smsCodes = new Map();
+  const invitationsSent = [];
+  const sendEmail = async (to, subject, url, content, key) => {
+    invitationsSent.push({ to, subject, url, content, key });
+    if (to === "unconfirmed@example.test") throw new Error("Synthetic delivery error");
+  };
   const secret = randomBytes(32).toString("hex");
   const auth = createAuth({
     pool, origin, secret,
@@ -33,7 +38,7 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
     sendSms: async (phone, code) => smsCodes.set(phone, code),
   });
   await migratePostgres(pool, auth);
-  const app = await createApp({ pool, auth, invitations: createInvitations(pool, secret), people: createPeopleRecords(pool), modules: createModuleRecords(pool), organisation: createOrganisation(pool), origin, trustedProxyIp: "127.0.0.1" });
+  const app = await createApp({ pool, auth, sendEmail, invitations: createInvitations(pool, secret), people: createPeopleRecords(pool), modules: createModuleRecords(pool), organisation: createOrganisation(pool), origin, trustedProxyIp: "127.0.0.1" });
   await app.listen(port, "127.0.0.1");
   t.after(() => app.close());
 
@@ -91,6 +96,10 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   assert.equal((await issue({ role: "owner" })).status, 400);
   const code = await issue({ role: "viewer" });
   assert.equal(code.status, 201, JSON.stringify(code.body));
+  assert.equal(invitationsSent.length, 0);
+  const forbiddenSend = await request(route, { method: "POST", data: { email: "recipient@example.test" }, cookie: other.cookie });
+  assert.equal(forbiddenSend.status, 403);
+  assert.equal(invitationsSent.length, 0);
   assert.equal(code.body.workspace.tier, "Area");
   assert.equal(code.body.workspace.name, "North Area");
   assert.match(code.body.code, /^SL(?:-[2-9A-HJ-NP-Z]{6}){4}$/);
@@ -126,6 +135,24 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
 
   const renewed = await issue({ email: "other@example.test", role: "admin" });
   assert.equal(renewed.status, 201);
+  assert.equal(renewed.body.emailStatus, "sent");
+  assert.equal(invitationsSent.length, 1);
+  const sent = invitationsSent[0];
+  assert.equal(sent.to, "other@example.test");
+  assert.equal(sent.subject, "Your Scribe Log invitation");
+  assert.equal(sent.key, `workspace-invite/${renewed.body.id}`);
+  const inviteUrl = new URL(sent.url);
+  assert.equal(inviteUrl.origin, origin);
+  assert.equal(inviteUrl.pathname, "/invite");
+  assert.equal(inviteUrl.search, "");
+  assert.equal(new URLSearchParams(inviteUrl.hash.slice(1)).get("invitation"), renewed.body.code);
+  assert.ok(sent.content.text.includes(sent.url));
+  assert.ok(sent.content.text.includes("join North Area as an admin"));
+  const failed = await issue({ email: "unconfirmed@example.test" });
+  assert.equal(failed.status, 201);
+  assert.equal(failed.body.emailStatus, "unconfirmed");
+  assert.deepEqual((await copy(failed.body.id, owner.cookie)).body, { code: failed.body.code });
+  assert.equal((await verify(failed.body.code)).status, 200);
   assert.equal((await redeem(renewed.body.code, phoneOnly.cookie)).status, 409);
   const replacement = await issue({ email: "other@example.test", role: "viewer" });
   assert.equal(replacement.status, 201);
