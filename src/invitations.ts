@@ -6,7 +6,7 @@ import { generateInvitationCode, normalizeInvitationCode } from "./invitation-co
 import { invitationCodeStorage } from "./invitation-code-storage.js";
 
 import { InvitationError } from "./invitation-error.js";
-import { insertChurchUnit, nextOrganisationLevel, organisationLevels, organisationRoot } from "./organisation.js";
+import { insertChurchUnit, organisationChildLevels, organisationLevels, organisationRoot } from "./organisation.js";
 
 export { InvitationError } from "./invitation-error.js";
 
@@ -18,6 +18,11 @@ export async function migrateInvitationSetup(pool: Pool) {
 const unavailable = () => new InvitationError(409, "This invitation is unavailable for your account.");
 const digest = (code: string) => createHash("sha256").update(code).digest();
 const invalidCode = () => new InvitationError(409, "This invitation code is invalid or no longer active.");
+
+function setupTier<T extends { id: string }>(childLevels: T[], levelId: string, issuerRole: string | null) {
+  if (issuerRole === "owner") return childLevels.find(({ id }) => id === levelId);
+  if (issuerRole === "admin" && childLevels[0]?.id === levelId) return childLevels[0];
+}
 
 export function createInvitations(pool: Pool, secret: string) {
   const protectedCodes = invitationCodeStorage(secret);
@@ -45,10 +50,10 @@ export function createInvitations(pool: Pool, secret: string) {
     return membership.role === "owner";
   }
 
-  async function nextTier(db: PoolClient, workspace: string, rootId?: string) {
+  async function setupStructure(db: PoolClient, workspace: string, rootId?: string) {
     const { rows: [parent] } = await db.query("select * from app_workspace where id = $1", [workspace]);
     const levels = await organisationLevels(db, rootId ?? (await organisationRoot(db, workspace)).id);
-    return { parent, levels, next: nextOrganisationLevel(parent, levels) };
+    return { parent, levels, childLevels: organisationChildLevels(parent, levels) };
   }
 
   return {
@@ -69,9 +74,11 @@ export function createInvitations(pool: Pool, secret: string) {
         const { rows: [unit] } = await db.query(
           "select id, name, tier, parent_id, organisation_level_id from app_workspace where id = $1 for no key update", [workspace],
         );
-        const setupLevel = root ? nextOrganisationLevel(unit, await organisationLevels(db, root.id)) : undefined;
-        if (setupLevelId && setupLevel?.id !== setupLevelId) {
-          throw new InvitationError(400, "You can only invite someone to set up the next tier below this workspace.");
+        const setupLevel = root && setupLevelId
+          ? setupTier(organisationChildLevels(unit, await organisationLevels(db, root.id)), setupLevelId, isOwner ? "owner" : "admin")
+          : undefined;
+        if (setupLevelId && !setupLevel) {
+          throw new InvitationError(400, isOwner ? "Choose a tier below this workspace." : "You can only invite someone to set up the next tier below this workspace.");
         }
         if (email) {
           const { rows: [existing] } = await db.query<{ role: string }>(
@@ -101,7 +108,7 @@ export function createInvitations(pool: Pool, secret: string) {
       return transaction(async (db) => {
         const isOwner = await requireManager(db, workspace, user);
         const { rows } = await db.query(
-          `select i.id, i.email, i.role, i.created_at, i.expires_at, i.setup_level_id,
+          `select i.id, i.email, i.role, i.created_at, i.expires_at, i.setup_level_id, m.role as issuer_role,
             (i.protected_code is not null and i.accepted_at is null and i.revoked_at is null
              and i.expires_at > now() and m.user_id is not null) as can_copy,
             case when i.accepted_at is not null then 'Used'
@@ -116,12 +123,12 @@ export function createInvitations(pool: Pool, secret: string) {
           [workspace, offset, isOwner, user],
         );
         const page = rows.slice(0, 20);
-        if (!page.some((row) => row.setup_level_id)) return { invitations: page, hasMore: rows.length > 20 };
-        const { levels, next } = await nextTier(db, workspace);
-        const names = new Map(levels.map(({ id, name }) => [id, name]));
+        const structure = page.some((row) => row.setup_level_id) ? await setupStructure(db, workspace) : null;
+        const names = new Map(structure?.levels.map(({ id, name }) => [id, name]));
         return {
-          invitations: page.map((row) => {
-            const outdated = row.status === "Active" && row.setup_level_id && row.setup_level_id !== next?.id;
+          invitations: page.map(({ issuer_role, ...row }) => {
+            if (!row.setup_level_id || !structure) return row;
+            const outdated = row.status === "Active" && !setupTier(structure.childLevels, row.setup_level_id, issuer_role);
             return { ...row, setup_tier: names.get(row.setup_level_id),
               ...(outdated ? { status: "Inactive", can_copy: false } : {}) };
           }),
@@ -132,8 +139,8 @@ export function createInvitations(pool: Pool, secret: string) {
     async copyCode(workspace: string, user: string, id: string, replaceLegacy = false) {
       return transaction(async (db) => {
         const isOwner = await requireManager(db, workspace, user);
-        const { rows: [invite] } = await db.query<{ protected_code: Buffer | null; token_hash: Buffer; setup_level_id: string | null }>(
-          `select i.protected_code, i.token_hash, i.setup_level_id from app_workspace_invitation i
+        const { rows: [invite] } = await db.query<{ protected_code: Buffer | null; token_hash: Buffer; setup_level_id: string | null; issuer_role: string }>(
+          `select i.protected_code, i.token_hash, i.setup_level_id, issuer.role as issuer_role from app_workspace_invitation i
            join app_workspace_member issuer
              on issuer.workspace_id = i.workspace_id and issuer.user_id = i.invited_by and (issuer.role = 'owner' or (issuer.role = 'admin' and i.setup_level_id is not null))
            where i.workspace_id = $1 and i.id = $2 and i.accepted_at is null
@@ -141,7 +148,7 @@ export function createInvitations(pool: Pool, secret: string) {
              and ($3::boolean or (i.setup_level_id is not null and i.invited_by = $4))
            ${replaceLegacy ? "for update of i" : "for share of i"} for share of issuer`, [workspace, id, isOwner, user],
         );
-        if (!invite || (invite.setup_level_id && (await nextTier(db, workspace)).next?.id !== invite.setup_level_id)) {
+        if (!invite || (invite.setup_level_id && !setupTier((await setupStructure(db, workspace)).childLevels, invite.setup_level_id, invite.issuer_role))) {
           throw new InvitationError(404, "This invitation is no longer active.");
         }
         if (replaceLegacy) {
@@ -171,15 +178,15 @@ export function createInvitations(pool: Pool, secret: string) {
     },
     async verify(code: string) {
       return transaction(async (db) => {
-        const { rows: [invite] } = await db.query<{ workspace_id: string; setup_level_id: string | null }>(
-          `select i.workspace_id, i.setup_level_id from app_workspace_invitation i
+        const { rows: [invite] } = await db.query<{ workspace_id: string; setup_level_id: string | null; issuer_role: string }>(
+          `select i.workspace_id, i.setup_level_id, m.role as issuer_role from app_workspace_invitation i
            join app_workspace_member m
              on m.workspace_id = i.workspace_id and m.user_id = i.invited_by
               and (m.role = 'owner' or (m.role = 'admin' and i.setup_level_id is not null))
            where i.token_hash = $1 and i.revoked_at is null and i.accepted_at is null
              and i.expires_at > now()`, [digest(code)],
         );
-        if (!invite || (invite.setup_level_id && (await nextTier(db, invite.workspace_id)).next?.id !== invite.setup_level_id)) throw invalidCode();
+        if (!invite || (invite.setup_level_id && !setupTier((await setupStructure(db, invite.workspace_id)).childLevels, invite.setup_level_id, invite.issuer_role))) throw invalidCode();
         return { valid: true };
       });
     },
@@ -214,14 +221,15 @@ export function createInvitations(pool: Pool, secret: string) {
           return { workspaceId, setupProfile: Boolean(invite.setup_level_id && !membership.profile_id && membership.role !== "viewer") };
         }
         if (invite.expired) throw unavailable();
-        const { rowCount } = await db.query(
-          "select 1 from app_workspace_member where workspace_id = $1 and user_id = $2 and (role = 'owner' or (role = 'admin' and $3::boolean)) for share",
+        const { rows: [issuer] } = await db.query<{ role: string }>(
+          "select role from app_workspace_member where workspace_id = $1 and user_id = $2 and (role = 'owner' or (role = 'admin' and $3::boolean)) for share",
           [invite.workspace_id, invite.invited_by, Boolean(invite.setup_level_id)],
         );
-        if (!rowCount) throw unavailable();
+        if (!issuer) throw unavailable();
         if (invite.setup_level_id && root) {
-          const { parent, next: level } = await nextTier(db, invite.workspace_id, root.id);
-          if (!level || level.id !== invite.setup_level_id) throw invalidCode();
+          const { parent, childLevels } = await setupStructure(db, invite.workspace_id, root.id);
+          const level = setupTier(childLevels, invite.setup_level_id, issuer.role);
+          if (!level) throw invalidCode();
           if (churchName === undefined) return { setup: { tier: level.name, parentName: parent.name } };
           const unit = await insertChurchUnit(db, parent.id, level, churchName);
           await db.query(

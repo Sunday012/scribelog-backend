@@ -282,16 +282,30 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
     assert.equal((await rootIssue({ role: "viewer", setupLevelId: zone })).status, 400);
     assert.equal((await rootIssue({ role: "admin", setupLevelId: "headquarters" })).status, 400);
     assert.equal((await rootIssue({ role: "admin", setupLevelId: zone }, phoneOnly)).status, 403);
-    assert.equal((await rootIssue({ role: "admin", setupLevelId: district })).status, 400);
-    assert.equal((await rootIssue({ role: "admin", setupLevelId: "branch" })).status, 400);
-    const skippedCode = randomBytes(32).toString("hex");
-    const { rows: [skipped] } = await pool.query(
-      "insert into app_workspace_invitation (workspace_id, invited_by, role, token_hash, setup_level_id) values ($1, $2, 'admin', $3, 'branch') returning id",
-      [root.id, owner.id, createHash("sha256").update(skippedCode).digest()],
+    const directDistrictAdmin = await register("main-branch-district-admin@example.test");
+    const directDistrict = await rootIssue({ role: "admin", setupLevelId: district });
+    assert.equal(directDistrict.status, 201, JSON.stringify(directDistrict.body));
+    assert.equal(directDistrict.body.setupTier, "District");
+    assert.equal((await verify(directDistrict.body.code)).status, 200);
+    assert.deepEqual((await copy(directDistrict.body.id, owner.cookie, rootInvites)).body, { code: directDistrict.body.code });
+    const activeHistory = (await request(rootInvites, { cookie: owner.cookie })).body.invitations;
+    assert.ok(activeHistory.some((item) => item.id === directDistrict.body.id && item.status === "Active" && item.setup_tier === "District"));
+    const createdDistrict = await request("/api/invitations/redeem", { method: "POST", cookie: directDistrictAdmin.cookie,
+      data: { code: directDistrict.body.code, churchName: "Main Branch District" } });
+    assert.equal(createdDistrict.status, 200, JSON.stringify(createdDistrict.body));
+    const districtWorkspaces = (await request("/api/workspaces", { cookie: directDistrictAdmin.cookie })).body.workspaces;
+    assert.deepEqual(districtWorkspaces.map(({ id, role, parent_id, tier }) => [id, role, parent_id, tier]),
+      [[createdDistrict.body.workspaceId, "admin", root.id, "District"]]);
+
+    const invalidTierCode = randomBytes(32).toString("hex");
+    const { rows: [invalidTier] } = await pool.query(
+      "insert into app_workspace_invitation (workspace_id, invited_by, role, token_hash, setup_level_id) values ($1, $2, 'admin', $3, $4) returning id",
+      [createdDistrict.body.workspaceId, owner.id, createHash("sha256").update(invalidTierCode).digest(), district],
     );
-    assert.equal((await verify(skippedCode)).status, 409);
-    assert.equal((await redeem(skippedCode, pastor.cookie)).status, 409);
-    assert.ok((await request(rootInvites, { cookie: owner.cookie })).body.invitations.some((item) => item.id === skipped.id && item.status === "Inactive" && item.can_copy === false));
+    assert.equal((await verify(invalidTierCode)).status, 409);
+    assert.equal((await redeem(invalidTierCode, pastor.cookie)).status, 409);
+    assert.ok((await request(`/api/workspaces/${createdDistrict.body.workspaceId}/invitations`, { cookie: owner.cookie }))
+      .body.invitations.some((item) => item.id === invalidTier.id && item.status === "Inactive" && item.can_copy === false));
     const issued = await rootIssue({ role: "admin", setupLevelId: zone });
     assert.equal(issued.status, 201, JSON.stringify(issued.body));
     assert.equal(issued.body.setupTier, "Zone");
