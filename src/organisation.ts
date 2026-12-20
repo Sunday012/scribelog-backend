@@ -51,6 +51,11 @@ export async function organisationLevels(db: PoolClient, rootId: string) {
   return config?.levels ?? defaults;
 }
 
+export function nextOrganisationLevel(parent: Unit, levels: Level[]) {
+  const index = position(parent, levels);
+  return index < 0 ? undefined : levels[index + 1];
+}
+
 export async function organisationChildLevel(db: PoolClient, parent: Unit, rootId: string, levelId: unknown) {
   const levels = await organisationLevels(db, rootId);
   const parentIndex = position(parent, levels);

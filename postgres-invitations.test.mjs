@@ -256,16 +256,27 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
   await t.test("code-only admins and pastor setup codes stay within the owner-selected workspace and tier", async () => {
     const pastor = await register("pastor@example.test");
     const zone = "74a54142-f1ab-4e51-b58c-f6b5eb57ed03";
+    const district = "e3c169e3-3244-4d65-b622-40ce884d425e";
     const addLevels = await request(`/api/workspaces/${root.id}/organisation/levels`, {
       method: "POST", cookie: owner.cookie,
-      data: { levels: [{ id: "headquarters", name: "Main branch" }, { id: zone, name: "Zone" }, { id: "branch", name: "Branch" }] },
+      data: { levels: [{ id: "headquarters", name: "Main branch" }, { id: zone, name: "Zone" }, { id: district, name: "District" }, { id: "branch", name: "Branch" }] },
     });
     assert.equal(addLevels.status, 200, JSON.stringify(addLevels.body));
     const rootInvites = `/api/workspaces/${root.id}/invitations`;
     const rootIssue = (data, actor = owner) => request(rootInvites, { method: "POST", data, cookie: actor.cookie });
     assert.equal((await rootIssue({ role: "viewer", setupLevelId: zone })).status, 400);
     assert.equal((await rootIssue({ role: "admin", setupLevelId: "headquarters" })).status, 400);
-    assert.equal((await rootIssue({ role: "admin", setupLevelId: zone }, rival)).status, 403);
+    assert.equal((await rootIssue({ role: "admin", setupLevelId: zone }, phoneOnly)).status, 403);
+    assert.equal((await rootIssue({ role: "admin", setupLevelId: district })).status, 400);
+    assert.equal((await rootIssue({ role: "admin", setupLevelId: "branch" })).status, 400);
+    const skippedCode = randomBytes(32).toString("hex");
+    const { rows: [skipped] } = await pool.query(
+      "insert into app_workspace_invitation (workspace_id, invited_by, role, token_hash, setup_level_id) values ($1, $2, 'admin', $3, 'branch') returning id",
+      [root.id, owner.id, createHash("sha256").update(skippedCode).digest()],
+    );
+    assert.equal((await verify(skippedCode)).status, 409);
+    assert.equal((await redeem(skippedCode, pastor.cookie)).status, 409);
+    assert.ok((await request(rootInvites, { cookie: owner.cookie })).body.invitations.some((item) => item.id === skipped.id && item.status === "Inactive" && item.can_copy === false));
     const issued = await rootIssue({ role: "admin", setupLevelId: zone });
     assert.equal(issued.status, 201, JSON.stringify(issued.body));
     assert.equal(issued.body.setupTier, "Zone");
@@ -291,6 +302,32 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
     assert.ok(ownerMemberships.some(({ id, role }) => id === child && role === "owner"));
     const history = (await request(rootInvites, { cookie: owner.cookie })).body.invitations;
     assert.ok(history.some((item) => item.id === issued.body.id && item.status === "Used" && item.setup_tier === "Zone"));
+
+    const childInvites = `/api/workspaces/${child}/invitations`;
+    const issueAt = (path, actor, data) => request(path, { method: "POST", cookie: actor.cookie, data });
+    assert.equal((await issueAt(childInvites, pastor, { role: "viewer" })).status, 403);
+    assert.equal((await issueAt(childInvites, pastor, { role: "admin", setupLevelId: "branch" })).status, 400);
+    assert.equal((await issueAt(rootInvites, pastor, { role: "admin", setupLevelId: zone })).status, 403);
+    const ownerOnly = await issueAt(childInvites, owner, { role: "viewer" });
+    assert.equal(ownerOnly.status, 201);
+    assert.equal((await copy(ownerOnly.body.id, pastor.cookie, childInvites)).status, 404);
+    const districtInvite = await issueAt(childInvites, pastor, { role: "admin", setupLevelId: district });
+    assert.equal(districtInvite.status, 201, JSON.stringify(districtInvite.body));
+    assert.equal((await verify(districtInvite.body.code)).status, 200);
+    assert.equal((await copy(districtInvite.body.id, pastor.cookie, childInvites)).body.code, districtInvite.body.code);
+    assert.deepEqual((await request(childInvites, { cookie: pastor.cookie })).body.invitations.map((item) => item.id), [districtInvite.body.id]);
+    const localAdmin = await register("district-admin@example.test");
+    const localChurch = await request("/api/invitations/redeem", { method: "POST", cookie: localAdmin.cookie, data: { code: districtInvite.body.code, churchName: "District One" } });
+    assert.equal(localChurch.status, 200, JSON.stringify(localChurch.body));
+    const districtInvites = `/api/workspaces/${localChurch.body.workspaceId}/invitations`;
+    const lastInvite = await issueAt(districtInvites, localAdmin, { role: "admin", setupLevelId: "branch" });
+    assert.equal(lastInvite.status, 201, JSON.stringify(lastInvite.body));
+    const lastAdmin = await register("branch-admin@example.test");
+    const branchChurch = await request("/api/invitations/redeem", { method: "POST", cookie: lastAdmin.cookie, data: { code: lastInvite.body.code, churchName: "Last Branch" } });
+    assert.equal(branchChurch.status, 200, JSON.stringify(branchChurch.body));
+    const branchInvites = `/api/workspaces/${branchChurch.body.workspaceId}/invitations`;
+    assert.equal((await issueAt(branchInvites, lastAdmin, { role: "admin", setupLevelId: "branch" })).status, 400);
+    assert.equal((await issueAt(branchInvites, owner, { role: "viewer" })).status, 201);
 
     const codeOnlyAdmin = await issue({ role: "admin" });
     assert.equal(codeOnlyAdmin.status, 201, JSON.stringify(codeOnlyAdmin.body));
