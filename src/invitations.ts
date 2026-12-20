@@ -101,6 +101,18 @@ export function createInvitations(pool: Pool) {
         if (!rowCount) throw unavailable();
       });
     },
+    async verify(code: string) {
+      const { rowCount } = await pool.query(
+        `select 1 from app_workspace_invitation i
+         join app_workspace_member m
+           on m.workspace_id = i.workspace_id and m.user_id = i.invited_by and m.role = 'owner'
+         where i.token_hash = $1 and i.revoked_at is null and i.accepted_at is null
+           and i.expires_at > now()`,
+        [digest(code)],
+      );
+      if (!rowCount) throw new InvitationError(409, "This invitation code is invalid or no longer active.");
+      return { valid: true };
+    },
     async redeem(code: string, user: { id: string; email: string | null }) {
       return transaction(async (db) => {
         const { rows: [invite] } = await db.query(

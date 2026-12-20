@@ -162,6 +162,14 @@ class InvitationController {
     await this.runtime.invitations.revoke(workspace, user.id, id);
   }
 
+  @Post("api/invitations/verify")
+  @HttpCode(200)
+  async verifyInvitation(@Body("code") rawCode: unknown) {
+    const code = normalizeInvitationCode(rawCode);
+    if (!code) throw new InvitationError(400, "Enter the complete invitation code.");
+    return this.runtime.invitations.verify(code);
+  }
+
   @Post("api/invitations/redeem")
   @HttpCode(200)
   @Header("Cache-Control", "no-store")
