@@ -4,6 +4,8 @@ import { createDelivery } from "./delivery.js";
 import { createSandboxActivation, sandboxConfig } from "./sandbox-activation.js";
 import { createChurchProfiles } from "./church-profile.js";
 import { createInvitations } from "./invitations.js";
+import { createOrganisation } from "./organisation.js";
+import { createPeopleRecords } from "./people-records.js";
 
 export function createPostgresRuntime(env: NodeJS.ProcessEnv) {
   const { DATABASE_URL, BETTER_AUTH_SECRET, BETTER_AUTH_URL } = env;
@@ -18,5 +20,5 @@ export function createPostgresRuntime(env: NodeJS.ProcessEnv) {
   const pool = new pg.Pool({ connectionString: DATABASE_URL, max: 5, connectionTimeoutMillis: 5000, statement_timeout: 10000 });
   pool.on("error", (error) => console.error("Scribe Log database connection was interrupted", error.name));
   const auth = createAuth({ pool, origin, secret: BETTER_AUTH_SECRET, ...createDelivery(env) });
-  return { pool, auth, invitations: createInvitations(pool), profiles: createChurchProfiles(pool), activation: createSandboxActivation(pool, sandboxConfig(env, origin), fetch, BETTER_AUTH_SECRET), origin, trustedProxyIp: env.SCRIBELOG_TRUSTED_PROXY_IP };
+  return { pool, auth, invitations: createInvitations(pool), profiles: createChurchProfiles(pool), organisation: createOrganisation(pool), people: createPeopleRecords(pool), activation: createSandboxActivation(pool, sandboxConfig(env, origin), fetch, BETTER_AUTH_SECRET), origin, trustedProxyIp: env.SCRIBELOG_TRUSTED_PROXY_IP };
 }

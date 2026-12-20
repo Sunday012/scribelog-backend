@@ -83,6 +83,51 @@ class InvitationController {
     return this.runtime.profiles.write(workspace, user.id, profile);
   }
 
+  @Get("api/workspaces/:workspace/organisation")
+  async workspaceOrganisation(@Req() request: Request, @Param("workspace") workspace: string) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    return this.runtime.organisation.read(workspace, user.id);
+  }
+
+  @Post("api/workspaces/:workspace/organisation/levels")
+  @HttpCode(200)
+  async saveOrganisationLevels(@Req() request: Request, @Param("workspace") workspace: string, @Body("levels") levels: unknown) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    return this.runtime.organisation.saveLevels(workspace, user.id, levels);
+  }
+
+  @Post("api/workspaces/:workspace/organisation/units")
+  async createOrganisationUnit(@Req() request: Request, @Param("workspace") workspace: string, @Body() unit: { name?: unknown; levelId?: unknown } | undefined) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    return this.runtime.organisation.createUnit(workspace, user.id, unit);
+  }
+
+  @Get("api/workspaces/:workspace/people")
+  async workspacePeople(@Req() request: Request, @Param("workspace") workspace: string) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    return this.runtime.people.list(workspace, user.id);
+  }
+
+  @Post("api/workspaces/:workspace/people")
+  async createPeopleRecord(@Req() request: Request, @Param("workspace") workspace: string, @Body() record: unknown) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    return this.runtime.people.create(workspace, user.id, record);
+  }
+
+  @Post("api/workspaces/:workspace/people/:record/approve")
+  @HttpCode(200)
+  async approvePeopleRecord(@Req() request: Request, @Param("workspace") workspace: string, @Param("record") record: string) {
+    const user = await this.session(request);
+    this.checkId(workspace);
+    if (!uuid.test(record)) throw new InvitationError(404, "Membership record not found.");
+    return this.runtime.people.approve(workspace, user.id, record);
+  }
+
   @Post("api/workspaces/:workspace/invitations")
   async issue(@Req() request: Request, @Param("workspace") workspace: string,
     @Body() data: { email?: unknown; role?: unknown } | undefined) {

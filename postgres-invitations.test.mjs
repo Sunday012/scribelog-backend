@@ -6,6 +6,8 @@ import test from "node:test";
 import pg from "pg";
 import { createAuth } from "./dist/auth.js";
 import { createInvitations } from "./dist/invitations.js";
+import { createPeopleRecords } from "./dist/people-records.js";
+import { createOrganisation } from "./dist/organisation.js";
 import { migratePostgres } from "./dist/migrate-postgres.js";
 import { createApp } from "./dist/app.js";
 
@@ -29,7 +31,7 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
     sendSms: async (phone, code) => smsCodes.set(phone, code),
   });
   await migratePostgres(pool, auth);
-  const app = await createApp({ pool, auth, invitations: createInvitations(pool), origin });
+  const app = await createApp({ pool, auth, invitations: createInvitations(pool), people: createPeopleRecords(pool), organisation: createOrganisation(pool), origin });
   await app.listen(port, "127.0.0.1");
   t.after(() => app.close());
 
@@ -119,4 +121,38 @@ test("Better Auth sessions can issue, copy, redeem, list, and revoke workspace i
 
   const statuses = (await history()).body.invitations.map(({ status }) => status);
   assert.ok(statuses.includes("Used") && statuses.includes("Revoked") && statuses.includes("Expired"));
+
+  await t.test("Organisation and People endpoints persist records only in the authorized workspace", async () => {
+    const rootApi = `/api/workspaces/${root.id}`;
+    const areaApi = `/api/workspaces/${area.id}`;
+    const organisation = `${rootApi}/organisation`;
+    const people = `${rootApi}/people`;
+    const write = (path, data, actor = owner) => request(path, { method: "POST", data, cookie: actor.cookie });
+    const read = (path, actor = owner) => request(path, { cookie: actor.cookie });
+    const levels = [{ id: "headquarters", name: "Main branch" }, { id: "branch", name: "Branch" }];
+    assert.equal((await request(organisation)).status, 401);
+    assert.equal((await read(organisation, phoneOnly)).status, 404);
+    assert.equal((await write(`${organisation}/levels`, { levels }, other)).status, 403);
+    const saved = await write(`${organisation}/levels`, { levels });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    const unit = await write(`${organisation}/units`, { name: "Synthetic Branch", levelId: "branch" });
+    assert.equal(unit.status, 201, JSON.stringify(unit.body));
+    const reloaded = await read(organisation);
+    assert.ok(reloaded.body.units.some(({ id }) => id === unit.body.unit.id));
+    assert.equal((await read(organisation, other)).body.canEditLevels, false);
+
+    assert.equal((await request(people)).status, 401);
+    assert.equal((await read(people, phoneOnly)).status, 404);
+    const draft = { workflow: "members", title: "Synthetic Member", status: "Draft", date: "2026-12-20", detail: "" };
+    assert.equal((await write(people, draft, other)).status, 403);
+    const added = await write(people, draft);
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    const record = added.body.record;
+    assert.equal((await read(people, other)).body.records[0].id, record.id);
+    assert.equal((await read(`${areaApi}/people`)).body.records.length, 0);
+    assert.equal((await write(`${areaApi}/people/${record.id}/approve`, {})).status, 404);
+    assert.equal((await write(`${people}/${record.id}/approve`, {}, other)).status, 403);
+    assert.equal((await write(`${people}/${record.id}/approve`, {})).body.record.status, "Approved");
+    assert.equal((await read(people)).body.records[0].status, "Approved");
+  });
 });

@@ -7,7 +7,10 @@ type Runtime = ReturnType<typeof createPostgresRuntime>;
 export async function migratePostgres(pool: Runtime["pool"], auth: Runtime["auth"]) {
   const migration = await getMigrations(auth.options);
   await migration.runMigrations();
-  await pool.query(await readFile(new URL("../postgres/workspaces.sql", import.meta.url), "utf8"));
+  const schema = await Promise.all(["workspaces.sql", "organisation.sql", "people.sql"].map((file) =>
+    readFile(new URL(`../postgres/${file}`, import.meta.url), "utf8"),
+  ));
+  await pool.query(schema.join("\n"));
 }
 
 if (import.meta.main) {
