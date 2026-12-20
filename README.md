@@ -56,3 +56,5 @@ Prisma database. Do not enable it on a real workspace database.
 The browser redirect is not payment proof. This test path does not perform
 background fulfillment if the tester never returns, and does not migrate the
 Supabase dashboard's modules or enable a production checkout.
+
+The Church units directory shows an organisation-scoped FAC reference code (for example, `FAC-TAF-BR-01`). Existing units receive a code on migration; new units receive one on insert. Codes do not grant access and do not change when a unit or tier is renamed.

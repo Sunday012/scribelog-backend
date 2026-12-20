@@ -1,8 +1,9 @@
+import { readFile } from "node:fs/promises";
 import type { Pool, PoolClient } from "pg";
 import { InvitationError } from "./invitation-error.js";
 
 type Level = { id: string; name: string };
-type Unit = { id: string; name: string; tier: string; parent_id: string | null; organisation_level_id: string | null };
+type Unit = { id: string; name: string; tier: string; parent_id: string | null; organisation_level_id: string | null; fac_code?: string | null };
 type Role = "owner" | "admin" | "viewer";
 
 const defaults: Level[] = [{ id: "headquarters", name: "Main branch" }, { id: "branch", name: "Branch" }];
@@ -76,6 +77,10 @@ export async function insertChurchUnit(db: PoolClient, parentId: string, level: 
   return unit;
 }
 
+export async function migrateFacCodes(pool: Pool) {
+  await pool.query(await readFile(new URL("../postgres/fac-codes.sql", import.meta.url), "utf8"));
+}
+
 export function createOrganisation(pool: Pool) {
   async function transaction<T>(callback: (db: PoolClient) => Promise<T>) {
     const db = await pool.connect();
@@ -104,9 +109,9 @@ export function createOrganisation(pool: Pool) {
 
   async function subtree(db: PoolClient, id: string, max?: number) {
     const { rows } = await db.query<Unit>(
-      `with recursive units(id, name, tier, parent_id, organisation_level_id) as (
-         select id, name, tier, parent_id, organisation_level_id from app_workspace where id = $1
-         union select w.id, w.name, w.tier, w.parent_id, w.organisation_level_id from app_workspace w
+      `with recursive units(id, name, tier, parent_id, organisation_level_id, fac_code) as (
+         select id, name, tier, parent_id, organisation_level_id, fac_code from app_workspace where id = $1
+         union select w.id, w.name, w.tier, w.parent_id, w.organisation_level_id, w.fac_code from app_workspace w
            join units u on w.parent_id = u.id
        ) select * from units where id <> $1 order by lower(name), id limit $2`, [id, max ?? null],
     );
