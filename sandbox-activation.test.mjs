@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createSandboxActivation, isPaidSandboxCheckout, sandboxConfig } from "./dist/sandbox-activation.js";
+import { createPostgresRuntime } from "./dist/postgres-runtime.js";
 
 const origin = "https://test.scribelog.example";
 const env = { SCRIBELOG_ENABLE_SANDBOX_ACTIVATION: "true", BACHS_SANDBOX_API_KEY: "sk_sandbox_fixture",
@@ -12,6 +13,20 @@ const checkout = { checkout_id: "chk_fixture", reference: "order-fixture", amoun
   status: "completed", payment_status: "succeeded", recurring: null, charge: { payment_id: "ch_fixture" } };
 const payment = { payment_id: "ch_fixture", checkout_id: "chk_fixture", status: "succeeded", currency: "NGN",
   amount_paid: "100.00", amount_remaining: "0.00" };
+
+test("both staging domains use the public site for email verification and checkout", async (t) => {
+  const preview = "https://scribelog-git-staging-sunday012s-projects.vercel.app";
+  const publicStaging = "https://scribelog-staging.vercel.app";
+  const production = "https://scribelog-one.vercel.app";
+  for (const [configured, canonical] of [[preview, publicStaging], [publicStaging, publicStaging], [production, production]]) {
+    const runtime = createPostgresRuntime({ ...env, BETTER_AUTH_URL: configured,
+      DATABASE_URL: "postgresql://localhost/scribelog_fixture", BETTER_AUTH_SECRET: "fixture-secret-for-auth-origin-test" });
+    t.after(() => runtime.pool.end());
+    assert.equal(runtime.origin, canonical);
+    assert.equal(runtime.auth.options.baseURL, canonical);
+    assert.deepEqual(runtime.trustedOrigins, configured === production ? [production] : [preview, publicStaging]);
+  }
+});
 
 test("flag defaults off and rejects live keys or missing tester", () => {
   assert.equal(sandboxConfig({}, origin), null);

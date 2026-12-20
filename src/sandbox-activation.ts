@@ -3,9 +3,10 @@ import type { Pool, PoolClient } from "pg";
 import { InvitationError } from "./invitations.js";
 
 const sandbox = "https://sandbox-api.bachs.io";
+export const publicStagingOrigin = "https://scribelog-staging.vercel.app";
 export const stagingOrigins: readonly string[] = [
   "https://scribelog-git-staging-sunday012s-projects.vercel.app",
-  "https://scribelog-staging.vercel.app",
+  publicStagingOrigin,
 ];
 type User = { id: string; email: string; emailVerified: boolean };
 type Config = { key: string; product: string; amount: string; origin: string; testEmails: ReadonlySet<string>; allowVerifiedTesters: boolean };
